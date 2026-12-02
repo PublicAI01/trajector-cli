@@ -110,7 +110,12 @@ func (r *relocation) move(from, to, cwd string) {
 
 func (r *relocation) read() {
 	r.t.Helper()
-	r.e.machine().ReadSessionFiles(r.t.Context(), r.e.project, discardIO())
+	r.readIn(r.e.project)
+}
+
+func (r *relocation) readIn(project string) {
+	r.t.Helper()
+	r.e.machine().ReadSessionFiles(r.t.Context(), project, discardIO())
 	sp, err := spool.Open(r.e.layout().SpoolDir(), 0)
 	if err != nil {
 		r.t.Fatal(err)
@@ -257,15 +262,32 @@ func TestASessionMovedIntoAWorktreeAndBackUnreadKeepsEveryLineUnderANewSegmentIn
 	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
 }
 
-func TestASessionMovedIntoAWorktreeForGoodKeepsEveryLineUnderANewSegmentIndex(t *testing.T) {
+func (r *relocation) anotherEnabledProject() (root, sessions string) {
+	r.t.Helper()
+	root = proxytest.CanonicalRoot(r.t, r.t.TempDir())
+	r.e.sandbox.GrantProject(proxytest.Grant{
+		Token:         "tok-other",
+		ProjectIDHash: proxytest.ProjectIDHash(root),
+		RootPath:      root,
+		Upstream:      "https://api.anthropic.com",
+	})
+	proxytest.ProjectSettings(r.t, root).Inject(r.e.deps.ExecPath, "")
+	return root, filepath.Join(r.e.sessionFilesRoot(), discover.Encode(root))
+}
+
+func TestASessionMovedToAnotherEnabledProjectAndBackBeforeAReadKeepsEveryLineUnderANewSegmentIndex(t *testing.T) {
 	r := newRelocation(t)
 	r.readThreeTurnsAtTheRoot()
+	other, otherSessions := r.anotherEnabledProject()
 
-	r.move(r.home, r.away, r.worktree)
-	for range 3 {
-		r.turn(r.away, r.worktree)
-		r.read()
-	}
+	r.move(r.home, otherSessions, other)
+	r.turn(otherSessions, other)
+	r.readIn(other)
+	r.turn(otherSessions, other)
+	r.readIn(other)
+	r.move(otherSessions, r.home, r.root)
+	r.turn(r.home, r.root)
+	r.read()
 
 	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
 }
