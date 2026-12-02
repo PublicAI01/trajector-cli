@@ -32,6 +32,12 @@ var plainWriteFiles = map[string]bool{
 	// named the session", and no told mark is a session not told yet,
 	// which their readers already read.
 	"internal/follow/heat.go": true,
+	// A kept cursor is unlinked once an entry takes it up and once it is
+	// 30 days old, and a staged copy of one when its write fails and once
+	// it is old. With no kept cursor, a new entry starts from the entry
+	// it takes over or from byte 0, as a registration already does; a
+	// staged copy is read by nothing.
+	"internal/follow/kept.go": true,
 	// Removing the copy a migration works from is the state "migration
 	// complete": a reader that finds it gone reads the project as
 	// migrated. The entry locks and bounds the earlier layout left
