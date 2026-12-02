@@ -709,6 +709,80 @@ func TestMigrate_LeavesBehindTheColdEntriesWhoseFileIsGone(t *testing.T) {
 	}
 }
 
+func TestMigrate_KeepsTheCursorOfAColdEntryWhoseFileIsGoneForItsFileToComeBack(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	err := registryv1.Write(a.dir, project, registryv1.Registry{
+		Files: []registryv1.Entry{
+			{Path: path, Inode: 1, Size: 10, Offset: 10, NextSegment: 3, MessageIDs: []string{"m1"}, LastEvent: "2026-11-01T09:00:00Z"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.registry.Migrate(project, time.Now(), follow.ProcessAlive); err != nil {
+		t.Fatalf("Migrate() = %v", err)
+	}
+	if paths, err := registeredPaths(a.registry); err != nil || len(paths) != 0 {
+		t.Fatalf("Contents().Paths = %q, %v, want the cold entry whose file is gone left behind", paths, err)
+	}
+
+	second := assistantLine("m2", 0, "two")
+	writeFile(t, path, assistantLine("m1", 0, "one")+second)
+	a.register(path, "")
+	a.answer = follow.Stored
+	a.reader.Advance(path)
+
+	if indexes, lines := a.handedSince(0); !slices.Equal(indexes, []int{3}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed once the file came back: indexes %v lines %q, want the unsent line under index 3", indexes, lines)
+	}
+}
+
+func TestMigrate_KeepsTheBoundOfAColdEntryWhoseFileIsGoneWithItsCursor(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	err := registryv1.Write(a.dir, project, registryv1.Registry{
+		Files: []registryv1.Entry{
+			{Path: path, Inode: 1, Size: 10, Offset: 10, NextSegment: 3, MessageIDs: []string{"m1"}, LastEvent: "2026-11-01T09:00:00Z"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(a.dir, project+"."+digestOf(path)+".bound"), `{"offset":10,"segment":3,"end":20}`)
+
+	if err := a.registry.Migrate(project, time.Now(), follow.ProcessAlive); err != nil {
+		t.Fatalf("Migrate() = %v", err)
+	}
+
+	if bound := string(keysOf(t, keptFileOf(a.dir, sessionID, ""))["bound"]); bound != `{"offset":10,"segment":3,"end":20}` {
+		t.Errorf("kept bound = %s, want the bound the earlier layout left", bound)
+	}
+}
+
+func TestMigrate_ReplacesNoCursorKeptSince(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	err := registryv1.Write(a.dir, project, registryv1.Registry{
+		Files: []registryv1.Entry{
+			{Path: path, Inode: 1, Size: 10, Offset: 10, NextSegment: 3, MessageIDs: []string{"m1"}, LastEvent: "2026-11-01T09:00:00Z"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := keptFileOf(a.dir, sessionID, "")
+	writeFile(t, kept, `{"inode":0,"size":0,"offset":30,"next_segment":5,"message_ids":["m1","m2"]}`)
+
+	if err := a.registry.Migrate(project, time.Now(), follow.ProcessAlive); err != nil {
+		t.Fatalf("Migrate() = %v", err)
+	}
+
+	if next := string(keysOf(t, kept)["next_segment"]); next != "5" {
+		t.Errorf("kept next_segment = %s, want 5, the cursor kept since", next)
+	}
+}
+
 func TestMigrate_KeepsEveryEntryOfALargeRegistryWhoseFileIsThere(t *testing.T) {
 	n := largeRegistryEntries()
 	dir := filepath.Join(t.TempDir(), "follow")

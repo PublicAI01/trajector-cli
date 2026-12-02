@@ -488,7 +488,8 @@ func (r *Registry) finish(projectIDHash string, now time.Time, alive func(pid in
 }
 
 // carryOver is step 5: it makes an entry for every element of reg but
-// the ones whose session is cold at now and whose file is gone, the heat of every session a hook
+// the ones whose session is cold at now and whose file is gone, whose
+// cursors it keeps instead, the heat of every session a hook
 // named, and the told mark of every session that was told, and
 // replaces none of them that stands already, but for an entry that
 // does not parse. A session none of whose entries is made gets neither
@@ -523,11 +524,14 @@ func (r *Registry) carryOver(projectIDHash string, reg earlierRegistry, now time
 		e := old.carried()
 		warm := e.File
 		warm.LastEvent, warm.PID = latest[session].LastEvent, latest[session].PID
-		if e.readable() && warm.prunable(now, alive) {
-			continue
-		}
 		if b, ok := r.earlierBound(projectIDHash, old.Path); ok {
 			e.Bound = &b
+		}
+		if e.readable() && warm.prunable(now, alive) {
+			if err := r.keepEarlierCursor(e); err != nil {
+				return err
+			}
+			continue
 		}
 		data, err := encode(e)
 		if err != nil {
@@ -563,6 +567,19 @@ func (r *Registry) carryOver(projectIDHash string, reg earlierRegistry, now time
 		}
 	}
 	return nil
+}
+
+// keepEarlierCursor replaces no cursor kept since: one kept by a reader
+// of this layout is newer than the copy. Step 6 does not flush it.
+func (r *Registry) keepEarlierCursor(e entryFile) error {
+	data, err := keptForm(e)
+	if err != nil {
+		return err
+	}
+	if err := userdirs.EnsureOwnerDir(r.keptDir()); err != nil {
+		return err
+	}
+	return placeNew(r.keptPath(e.Path), data, false)
 }
 
 // errCopyGone reports a migration whose copy was removed while it made

@@ -25,27 +25,31 @@ func (r *Registry) keptPath(path string) string {
 	return filepath.Join(r.keptDir(), digest(sessionID+"\x00"+file)+jsonExt)
 }
 
-// keepCursor leaves out what e noticed: its project file holds that
-// already, and taking it up again would count it twice.
 func (r *Registry) keepCursor(e entryFile) error {
-	path := e.Path
-	e.Subpath, e.Signals = "", nil
-	data, err := encode(e)
+	data, err := keptForm(e)
 	if err != nil {
-		return err
-	}
-	var members map[string]jsontext.Value
-	if err := json.Unmarshal(data, &members); err != nil {
-		return err
-	}
-	delete(members, "path")
-	if data, err = json.Marshal(members, json.Deterministic(true)); err != nil {
 		return err
 	}
 	if err := userdirs.EnsureOwnerDir(r.keptDir()); err != nil {
 		return err
 	}
-	return fsatomic.WriteFile(r.keptPath(path), data, 0o600)
+	return fsatomic.WriteFile(r.keptPath(e.Path), data, 0o600)
+}
+
+// keptForm leaves out what e noticed: its project file holds that
+// already, and taking it up again would count it twice.
+func keptForm(e entryFile) ([]byte, error) {
+	e.Subpath, e.Signals = "", nil
+	data, err := encode(e)
+	if err != nil {
+		return nil, err
+	}
+	var members map[string]jsontext.Value
+	if err := json.Unmarshal(data, &members); err != nil {
+		return nil, err
+	}
+	delete(members, "path")
+	return json.Marshal(members, json.Deterministic(true))
 }
 
 func (r *Registry) keptCursor(path string) (e entryFile, ok bool) {
