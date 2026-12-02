@@ -1,0 +1,271 @@
+package lifecycle_test
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/PublicAI01/trajector-cli/internal/follow/discover"
+	"github.com/PublicAI01/trajector-cli/internal/harness/proxytest"
+	"github.com/PublicAI01/trajector-cli/internal/lifecycle"
+	"github.com/PublicAI01/trajector-cli/internal/spool"
+)
+
+const relocatedSession = "5a9e1c0d-7b2f-4e61-9d3a-0c8b4f2e6a71"
+
+type sentSegment struct {
+	RecordID string
+	File     string
+	Index    int
+	IDs      []string
+}
+
+type relocation struct {
+	t        *testing.T
+	e        *env
+	root     string
+	worktree string
+	home     string
+	away     string
+	written  []string
+	sent     []sentSegment
+	timeline strings.Builder
+}
+
+func newRelocation(t *testing.T) *relocation {
+	t.Helper()
+	proxytest.RequireSessionSources(t)
+	e := newEnv(t)
+	e.aProxylessTarget()
+	e.enableProject()
+	e.injectWithoutBaseURL()
+	root := e.canonicalRoot()
+	worktree := filepath.Join(root, ".claude", "worktrees", "wt1")
+	if err := os.MkdirAll(worktree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := &relocation{
+		t:        t,
+		e:        e,
+		root:     root,
+		worktree: worktree,
+		home:     filepath.Join(e.sessionFilesRoot(), discover.Encode(root)),
+		away:     filepath.Join(e.sessionFilesRoot(), discover.Encode(worktree)),
+	}
+	e.putSessionFile(discover.Encode(root)+"/"+relocatedSession+".jsonl", "")
+	e.putSessionFile(discover.Encode(root)+"/"+relocatedSession+"/subagents/agent-a1.jsonl", "")
+	return r
+}
+
+func (*relocation) mainIn(dir string) string {
+	return filepath.Join(dir, relocatedSession+".jsonl")
+}
+
+func (*relocation) agentIn(dir string) string {
+	return filepath.Join(dir, relocatedSession, "subagents", "agent-a1.jsonl")
+}
+
+func (r *relocation) turn(dir, cwd string) {
+	r.t.Helper()
+	n := len(r.written) / 2
+	mainID, agentID := fmt.Sprintf("m-%d", n), fmt.Sprintf("a-%d", n)
+	cwdJSON, err := json.Marshal(cwd)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	appendLine(r.t, r.mainIn(dir), `{"type":"assistant","cwd":`+string(cwdJSON)+`,"sessionId":"`+relocatedSession+`","message":{"id":"`+mainID+`","role":"assistant"}}`)
+	appendLine(r.t, r.agentIn(dir), `{"type":"assistant","agentId":"a1","cwd":`+string(cwdJSON)+`,"sessionId":"`+relocatedSession+`","message":{"id":"`+agentID+`","role":"assistant"}}`)
+	r.written = append(r.written, mainID, agentID)
+	r.e.machine().SessionProgressed(r.t.Context(), cwd, lifecycle.HookInput{
+		SessionID:   relocatedSession,
+		SessionPath: r.mainIn(dir),
+		Cwd:         cwd,
+		HookEvent:   "Stop",
+	})
+	r.note(fmt.Sprintf("hook cwd=%s path=%s", r.label(cwd), r.label(r.mainIn(dir))))
+}
+
+func (r *relocation) move(from, to, cwd string) {
+	r.t.Helper()
+	if err := os.MkdirAll(to, 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Rename(r.mainIn(from), r.mainIn(to)); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(from, relocatedSession), filepath.Join(to, relocatedSession)); err != nil {
+		r.t.Fatal(err)
+	}
+	cwdJSON, err := json.Marshal(cwd)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	appendLine(r.t, r.mainIn(to), `{"type":"relocated","relocatedCwd":`+string(cwdJSON)+`}`)
+	r.note("moved to " + r.label(to))
+}
+
+func (r *relocation) read() {
+	r.t.Helper()
+	r.e.machine().ReadSessionFiles(r.t.Context(), r.e.project, discardIO())
+	sp, err := spool.Open(r.e.layout().SpoolDir(), 0)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var indexes []string
+	if err := sp.EachRecord(func(rec spool.Record) error {
+		if rec.Kind != "segment" {
+			return nil
+		}
+		seg := parseSentSegment(r.t, rec.Raw)
+		r.sent = append(r.sent, seg)
+		indexes = append(indexes, fmt.Sprintf("%s#%d%v", cmpOrMain(seg.File), seg.Index, seg.IDs))
+		return nil
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := sp.DeleteRecordsWhere(func(spool.Record) bool { return true }); err != nil {
+		r.t.Fatal(err)
+	}
+	slices.Sort(indexes)
+	r.note(fmt.Sprintf("read sent %v held %d", indexes, len(r.e.sandbox.HeldRecords())))
+}
+
+func cmpOrMain(file string) string {
+	if file == "" {
+		return "main"
+	}
+	return filepath.Base(file)
+}
+
+func parseSentSegment(t *testing.T, raw []byte) sentSegment {
+	t.Helper()
+	var rec struct {
+		RecordID     string `json:"record_id"`
+		File         string `json:"file"`
+		SegmentIndex int    `json:"segment_index"`
+		Lines        string `json:"lines"`
+	}
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		t.Fatal(err)
+	}
+	seg := sentSegment{RecordID: rec.RecordID, File: rec.File, Index: rec.SegmentIndex}
+	for line := range strings.SplitSeq(strings.TrimSpace(rec.Lines), "\n") {
+		var l struct {
+			Message struct {
+				ID string `json:"id"`
+			} `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &l) == nil && l.Message.ID != "" {
+			seg.IDs = append(seg.IDs, l.Message.ID)
+		}
+	}
+	return seg
+}
+
+func (r *relocation) note(event string) {
+	fmt.Fprintf(&r.timeline, "%s\n  root registry: %s\n  worktree registry: %s\n", event,
+		r.entries(r.root), r.entries(r.worktree))
+}
+
+func (r *relocation) entries(project string) string {
+	var out []string
+	for _, f := range r.e.registeredFiles(project) {
+		out = append(out, fmt.Sprintf("{%s inode=%d offset=%d next=%d subpath=%q}",
+			r.label(f.Path), f.Inode, f.Offset, f.NextSegment, f.Subpath))
+	}
+	return "[" + strings.Join(out, " ") + "]"
+}
+
+func (r *relocation) label(path string) string {
+	for _, place := range [][2]string{{r.away, "<worktree projects>"}, {r.home, "<root projects>"}, {r.worktree, "<worktree>"}, {r.root, "<root>"}} {
+		if rest, ok := strings.CutPrefix(path, place[0]); ok && (rest == "" || rest[0] == filepath.Separator) {
+			return place[1] + filepath.ToSlash(rest)
+		}
+	}
+	return path
+}
+
+func (r *relocation) assertEveryLineKeptUnderAnIndexNotSentBefore() {
+	r.t.Helper()
+	kept := map[string]sentSegment{}
+	var reused []string
+	for _, seg := range r.sent {
+		first, ok := kept[seg.RecordID]
+		if !ok {
+			kept[seg.RecordID] = seg
+			continue
+		}
+		reused = append(reused, fmt.Sprintf("%s#%d first %v, again %v", cmpOrMain(seg.File), seg.Index, first.IDs, seg.IDs))
+	}
+	keptIDs := map[string]bool{}
+	for _, seg := range kept {
+		for _, id := range seg.IDs {
+			keptIDs[id] = true
+		}
+	}
+	var lost []string
+	for _, id := range r.written {
+		if !keptIDs[id] {
+			lost = append(lost, id)
+		}
+	}
+	if len(reused) > 0 || len(lost) > 0 {
+		r.t.Errorf("segment indexes sent twice: %v\nlines in no first-sent segment: %v\ntimeline:\n%s", reused, lost, r.timeline.String())
+	}
+}
+
+func (r *relocation) readThreeTurnsAtTheRoot() {
+	r.t.Helper()
+	for range 3 {
+		r.turn(r.home, r.root)
+		r.read()
+	}
+}
+
+func TestASessionMovedIntoAWorktreeAndBackAfterAReadKeepsEveryLineUnderANewSegmentIndex(t *testing.T) {
+	r := newRelocation(t)
+	r.readThreeTurnsAtTheRoot()
+
+	r.move(r.home, r.away, r.worktree)
+	r.turn(r.away, r.worktree)
+	r.read()
+	r.move(r.away, r.home, r.root)
+	r.turn(r.home, r.root)
+	r.read()
+	r.turn(r.home, r.root)
+	r.read()
+
+	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+}
+
+func TestASessionMovedIntoAWorktreeAndBackUnreadKeepsEveryLineUnderANewSegmentIndex(t *testing.T) {
+	r := newRelocation(t)
+	r.readThreeTurnsAtTheRoot()
+
+	r.move(r.home, r.away, r.worktree)
+	r.turn(r.away, r.worktree)
+	r.move(r.away, r.home, r.root)
+	r.turn(r.home, r.root)
+	r.read()
+	r.turn(r.home, r.root)
+	r.read()
+
+	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+}
+
+func TestASessionMovedIntoAWorktreeForGoodKeepsEveryLineUnderANewSegmentIndex(t *testing.T) {
+	r := newRelocation(t)
+	r.readThreeTurnsAtTheRoot()
+
+	r.move(r.home, r.away, r.worktree)
+	for range 3 {
+		r.turn(r.away, r.worktree)
+		r.read()
+	}
+
+	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+}
