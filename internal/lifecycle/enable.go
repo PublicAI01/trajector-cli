@@ -104,6 +104,10 @@ func projectHooks(execPath string) claudesettings.HookCommands {
 // the one answer enable ever waits for is given with the facts in
 // view. Re-running enable on an enabled project walks the same steps:
 // that is how an injection made by an older build is completed.
+//
+// The project is the directory enable runs in, also inside another
+// enabled project: sessions started there from then on belong to it,
+// not to the other project, and enable names the other project.
 func (m *Machine) enableProject(ctx context.Context, projectDir string, choices EnableChoices, streams IO) error {
 	shape := choices.Shape
 	// Every prompt in one enable must read through one buffered reader: a
@@ -114,6 +118,12 @@ func (m *Machine) enableProject(ctx context.Context, projectDir string, choices 
 	st, err := m.projectAt(projectDir)
 	if err != nil {
 		return err
+	}
+	outer := ""
+	if !st.Enabled {
+		if g, ok, err := m.routes.Nearest(st.Root); err == nil && ok {
+			outer = g.RootPath
+		}
 	}
 	if err := m.confirmAgreement(streams); err != nil {
 		return err
@@ -224,7 +234,7 @@ func (m *Machine) enableProject(ctx context.Context, projectDir string, choices 
 	}
 
 	var ledger enableLedger
-	if err := m.installAndVerify(ctx, streams, st, upstream, choices, earlier, prior, &ledger); err != nil {
+	if err := m.installAndVerify(ctx, streams, st, outer, upstream, choices, earlier, prior, &ledger); err != nil {
 		if undoErr := ledger.undo(); undoErr != nil {
 			return fmt.Errorf("%w (rollback incomplete: %v)", err, undoErr)
 		}
@@ -255,7 +265,7 @@ func (m *Machine) readBeforeChanging(st report.ProjectStatus) (priorState, error
 	return prior, err
 }
 
-func (m *Machine) installAndVerify(ctx context.Context, streams IO, st report.ProjectStatus, upstream string, choices EnableChoices, earlier discover.Result, prior priorState, ledger *enableLedger) error {
+func (m *Machine) installAndVerify(ctx context.Context, streams IO, st report.ProjectStatus, outer, upstream string, choices EnableChoices, earlier discover.Result, prior priorState, ledger *enableLedger) error {
 	shape := choices.Shape
 	token, err := projectToken(st)
 	if err != nil {
@@ -361,6 +371,9 @@ func (m *Machine) installAndVerify(ctx context.Context, streams IO, st report.Pr
 	fmt.Fprintln(streams.Out, report.ShapeNotice(shape))
 	fmt.Fprintln(streams.Out, report.UnwitnessedReward)
 	fmt.Fprintln(streams.Out, contributesNow)
+	if outer != "" {
+		fmt.Fprintf(streams.Out, "This directory is inside the enabled project at %s. Sessions started here from now on belong to this project.\n", outer)
+	}
 	state, verdict := m.verdict(ctx, st.Root)
 	fmt.Fprintln(streams.Out, verdict)
 	if state == report.RecordingOn {

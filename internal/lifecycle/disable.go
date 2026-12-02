@@ -7,6 +7,7 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/capture"
 	"github.com/PublicAI01/trajector-cli/internal/claudesettings"
 	"github.com/PublicAI01/trajector-cli/internal/consent"
+	"github.com/PublicAI01/trajector-cli/internal/report"
 	"github.com/PublicAI01/trajector-cli/internal/upload"
 )
 
@@ -20,16 +21,27 @@ type withdrawal struct {
 	rejected   int
 }
 
-// disableProject withdraws a project's consent: injection removed,
+// disableProject withdraws the consent of a project: injection removed,
 // token revoked, its session files withdrawn from reading, consent
 // recorded as denied, and the project's unuploaded records deleted.
+// The project is the one whose root is nearest at or above projectDir
+// among the roots this device ever enabled, standing or disabled: a
+// disable cut short is completed where it was run, and never reaches
+// the project above it. It is named when projectDir is below its root,
+// and an enabled project above it is named as well: that one records
+// the directory from now on. With no root at all, projectDir is the
+// project, which is not enabled.
 // Steps run in the order that fails safe: a partial disable can only
 // under-collect, never keep routing traffic while looking disabled, and
 // rerunning completes the remainder. The session files themselves are
 // Claude Code's and the user's: withdrawing drops what this tool keeps
 // about them and touches none of them.
 func (m *Machine) disableProject(projectDir string, streams IO) (withdrawal, error) {
-	st, err := m.Project(projectDir)
+	root := projectDir
+	if g, ok, err := m.routes.NearestEver(projectDir); err == nil && ok {
+		root = g.RootPath
+	}
+	st, err := m.projectAt(root)
 	if err != nil {
 		return withdrawal{}, err
 	}
@@ -46,6 +58,9 @@ func (m *Machine) disableProject(projectDir string, streams IO) (withdrawal, err
 	// purge, which made rerunning a no-op. Only the consent-changing
 	// steps are skipped now; the purge runs either way and stays silent
 	// when there is nothing to delete.
+	if named, ok := partOfProject(projectDir, st); ok {
+		fmt.Fprintln(streams.Out, named)
+	}
 	if !st.Injected && !st.Enabled {
 		// A recorded setting write can outlive the rest of a withdrawal the
 		// same way spooled rawcalls can — an earlier disable that failed to
@@ -60,10 +75,11 @@ func (m *Machine) disableProject(projectDir string, streams IO) (withdrawal, err
 		}
 		if w.spooled+w.rejected == 0 && len(undone)+len(failures) == 0 {
 			fmt.Fprintln(streams.Out, "This project is not enabled; nothing to do.")
-			return w, nil
+		} else {
+			reportPurge(streams, w)
+			fmt.Fprintln(streams.Out, "This project no longer contributes data.")
 		}
-		reportPurge(streams, w)
-		fmt.Fprintln(streams.Out, "This project no longer contributes data.")
+		m.nameOuterProject(st, streams)
 		return w, nil
 	}
 
@@ -100,7 +116,18 @@ func (m *Machine) disableProject(projectDir string, streams IO) (withdrawal, err
 	}
 	reportPurge(streams, w)
 	fmt.Fprintln(streams.Out, "This project no longer contributes data.")
+	m.nameOuterProject(st, streams)
 	return w, nil
+}
+
+// nameOuterProject says which enabled project records the directories
+// of st once st no longer does, when one does.
+func (m *Machine) nameOuterProject(st report.ProjectStatus, streams IO) {
+	outer, ok, err := m.routes.Nearest(st.Root)
+	if err != nil || !ok {
+		return
+	}
+	fmt.Fprintf(streams.Out, "This directory is still part of the enabled project at %s, which records the sessions here. To disable that project as well, run `trajector disable` in %s.\n", outer.RootPath, outer.RootPath)
 }
 
 // removeInjection takes trajector's injection out of a project's

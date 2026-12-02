@@ -349,6 +349,18 @@ func (s *Store) Records(token string) bool {
 // grant, so a directory whose own grant was revoked belongs to the next
 // root above it.
 func (s *Store) Nearest(dir string) (Grant, bool, error) {
+	return s.nearest(dir, false)
+}
+
+// NearestEver returns the grant of the root nearest at or above dir
+// that this device ever enabled, standing or revoked: a revoked grant
+// stays in the table. Of a root enabled again after it was disabled,
+// the standing grant is returned.
+func (s *Store) NearestEver(dir string) (Grant, bool, error) {
+	return s.nearest(dir, true)
+}
+
+func (s *Store) nearest(dir string, revoked bool) (Grant, bool, error) {
 	grants, err := s.All()
 	if err != nil {
 		return Grant{}, false, err
@@ -356,13 +368,15 @@ func (s *Store) Nearest(dir string) (Grant, bool, error) {
 	var nearest Grant
 	found := false
 	for _, g := range grants {
-		if g.Revoked || g.RootPath == "" {
+		if (g.Revoked && !revoked) || g.RootPath == "" {
 			continue
 		}
 		if _, inside := consent.ProjectPosition(g.RootPath, dir); !inside {
 			continue
 		}
-		if !found || len(g.RootPath) > len(nearest.RootPath) {
+		nearer := len(g.RootPath) > len(nearest.RootPath)
+		standingOfSameRoot := g.RootPath == nearest.RootPath && nearest.Revoked && !g.Revoked
+		if !found || nearer || standingOfSameRoot {
 			nearest, found = g, true
 		}
 	}

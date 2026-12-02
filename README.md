@@ -107,6 +107,17 @@ trajector login
 cd your-project && trajector enable
 ```
 
+A project is the directory you enable and every directory below it, such
+as a worktree that Claude Code makes there. A session belongs to the
+project it was started in, until Claude Code moves it into a worktree of
+another enabled project. `trajector status` and `trajector doctor` act
+on the project of the directory you run them in, and name that project
+when you run them below its root. `trajector disable` acts on the
+nearest project root at or above the directory you run it in, also one
+you disabled before, and names it. If you enable a directory inside
+another enabled project, it becomes a project of its own: sessions
+started there from then on belong to it, and not to the outer project.
+
 ### Updating
 
 ```sh

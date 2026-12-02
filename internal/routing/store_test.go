@@ -212,6 +212,41 @@ func TestNearestIsTheStandingRootClosestAtOrAboveTheDirectory(t *testing.T) {
 	}
 }
 
+func TestNearestEverIsTheRootClosestAtOrAboveTheDirectoryRevokedOrNot(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outer := filepath.Join(base, "outer")
+	revoked := filepath.Join(outer, "revoked")
+	again := filepath.Join(outer, "again")
+	store, _ := openStore(t)
+	grant(t, store, "tok-outer", outer)
+	grant(t, store, "tok-revoked", revoked)
+	grant(t, store, "tok-again-before", again)
+	for _, root := range []string{revoked, again} {
+		if err := store.Revoke(root, "2026-08-02T00:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant(t, store, "tok-again", again)
+
+	for _, tc := range []struct {
+		dir, want string
+	}{
+		{filepath.Join(outer, "sub"), "tok-outer"},
+		{filepath.Join(revoked, "sub"), "tok-revoked"},
+		{revoked, "tok-revoked"},
+		{filepath.Join(again, "sub"), "tok-again"},
+		{base, ""},
+	} {
+		g, ok, err := store.NearestEver(tc.dir)
+		if err != nil || ok != (tc.want != "") || g.Token != tc.want {
+			t.Errorf("NearestEver(%s) = %q, %v, %v; want %q", tc.dir, g.Token, ok, err, tc.want)
+		}
+	}
+}
+
 func TestPauseSuspendsEveryRouteAndMatchingResumeLifts(t *testing.T) {
 	store, table := openStore(t)
 	grant(t, store, "tok-a", "/home/dev/a")

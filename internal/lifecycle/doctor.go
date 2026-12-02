@@ -21,12 +21,13 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/spool"
 )
 
-// Doctor diagnoses the device and the current project, repairs what is
-// safely its own to repair — injected settings, hooks, the recorded
-// upstream — and reports everything else with the command that resolves
-// it. It returns how many problems remain unresolved. Repairs only ever
-// touch state trajector itself wrote, and every repair is idempotent:
-// running doctor twice is always safe.
+// Doctor diagnoses the device and the project dir belongs to, named
+// when dir is below the project's root, repairs what is safely its own
+// to repair — injected settings, hooks, the recorded upstream — and
+// reports everything else with the command that resolves it. It returns
+// how many problems remain unresolved. Repairs only ever touch state
+// trajector itself wrote, and every repair is idempotent: running doctor
+// twice is always safe.
 func (m *Machine) Doctor(ctx context.Context, dir string, streams IO) (problems int, err error) {
 	fmt.Fprintf(streams.Out, "trajector %s doctor\n\n", m.deps.Version)
 	f := &report.Findings{}
@@ -36,6 +37,9 @@ func (m *Machine) Doctor(ctx context.Context, dir string, streams IO) (problems 
 	d, err := m.doctorOpen(ctx, dir, fromTree, f)
 	if err != nil {
 		return 0, err
+	}
+	if named, ok := partOfProject(dir, d.Project); ok {
+		fmt.Fprintf(streams.Out, "%s\n\n", named)
 	}
 	run := doctorRun{f: f, d: &d, startProxy: d.Project.Enabled, reportedPause: d.Project.Pause()}
 	if err := m.runDoctorChecks(ctx, run, devicePart, projectPart); err != nil {

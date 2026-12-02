@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"time"
 
@@ -203,6 +204,15 @@ func (m *Machine) Project(dir string) (report.ProjectStatus, error) {
 // means the directory it runs in.
 func (m *Machine) projectAt(dir string) (report.ProjectStatus, error) {
 	return failOnUnreadableTable(m.observe(dir, m.routes.Active))
+}
+
+// partOfProject is the sentence that names the project a command acts
+// on when dir is below that project's root, and false at the root.
+func partOfProject(dir string, st report.ProjectStatus) (string, bool) {
+	if canonical, err := consent.CanonicalRoot(dir); err != nil || canonical == st.Root {
+		return "", false
+	}
+	return fmt.Sprintf("This directory is part of the project at %s.", st.Root), true
 }
 
 func failOnUnreadableTable(st report.ProjectStatus, err error) (report.ProjectStatus, error) {

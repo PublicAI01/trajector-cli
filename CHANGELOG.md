@@ -19,6 +19,26 @@ All notable changes to trajector are documented here. The format follows
   that the project it left had not read, are not recorded. Records not
   yet uploaded when a project is disabled are still deleted and not
   read again.
+- A session started in a directory below the project root, such as a
+  subdirectory or a worktree, is recorded, and so is what a session
+  writes after Claude Code moves it into a worktree below the root.
+  Before, the session file was not followed when the Claude Code hook
+  ran below the root, and those lines were not recorded.
+- trajector no longer starts to read a session file for a second
+  project. Before, a session in a directory with a project of its own
+  inside another enabled project could be read for both projects, and
+  the service kept only the first copy of each part.
+- `trajector status`, `trajector doctor` and `trajector disable` work in
+  any directory below an enabled project's root, and name the project.
+  Before, they said the project was not enabled.
+
+### Changed
+
+- A directory you enable inside another enabled project is a project of
+  its own: sessions started there from then on belong to it, and
+  `trajector enable` says so. Before, the outer project also recorded
+  them. After you disable the inner project, the outer project records
+  that directory again, and `trajector disable` says so.
 
 ## [0.8.0] - 2026-11-24
 

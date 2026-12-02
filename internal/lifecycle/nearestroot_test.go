@@ -4,9 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/PublicAI01/trajector-cli/internal/harness/fakeplatform"
 	"github.com/PublicAI01/trajector-cli/internal/harness/proxytest"
 	"github.com/PublicAI01/trajector-cli/internal/lifecycle"
 	"github.com/PublicAI01/trajector-cli/internal/proxylife"
@@ -306,5 +308,109 @@ func TestAHookMakesNoEntryForASessionFileAnotherProjectHasAnEntryOf(t *testing.T
 	}
 	if got := e.registeredPaths(outer); !slices.Equal(got, []string{path}) {
 		t.Errorf("outer registry = %q, want its entry as it was", got)
+	}
+}
+
+func TestStatusDoctorAndDisableBelowARootActOnThatRootAndNameIt(t *testing.T) {
+	e := newEnv(t)
+	e.startProxy()
+	e.enable(proxytest.WithProxy)
+	root, sub := e.canonicalRoot(), e.below("sub/deeper")
+	named := "This directory is part of the project at " + root + "."
+
+	e.stdout.Reset()
+	if _, err := e.machine().Status(t.Context(), sub, e.io()); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.stdout.String(); !strings.Contains(out, "Project "+root) || !strings.Contains(out, "Contributing") {
+		t.Errorf("status below the root = %q, want the root named and contributing", out)
+	}
+
+	e.stdout.Reset()
+	if _, err := e.machine().Doctor(t.Context(), sub, e.io()); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.stdout.String(); !strings.Contains(out, named) {
+		t.Errorf("doctor below the root = %q, want %q", out, named)
+	}
+
+	e.stdout.Reset()
+	if err := e.machine().Disable(t.Context(), sub, false, e.io()); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.stdout.String(); !strings.Contains(out, named) || !strings.Contains(out, "Project token revoked") {
+		t.Errorf("disable below the root = %q, want %q and the root's token revoked", out, named)
+	}
+	if _, ok := e.sandbox.ActiveGrant(root); ok {
+		t.Error("the root's grant still stands after disable below it")
+	}
+}
+
+func TestDoctorAndDisableAtTheRootDoNotSayWhichProjectTheDirectoryIsPartOf(t *testing.T) {
+	e := newEnv(t)
+	e.startProxy()
+	e.enable(proxytest.WithProxy)
+
+	e.stdout.Reset()
+	if _, err := e.machine().Doctor(t.Context(), e.project, e.io()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.machine().Disable(t.Context(), e.project, false, e.io()); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.stdout.String(); strings.Contains(out, "This directory is") {
+		t.Errorf("doctor and disable at the root = %q, want no sentence about the directory", out)
+	}
+}
+
+func TestEnableAndDisableInAnInnerDirectorySayWhichProjectCoversItAfterwards(t *testing.T) {
+	e := newEnv(t)
+	e.startProxy()
+	e.enable(proxytest.WithProxy)
+	outer, inner := e.canonicalRoot(), e.below("inner")
+	stillOuter := "This directory is still part of the enabled project at " + outer + ", which records the sessions here. To disable that project as well, run `trajector disable` in " + outer + "."
+
+	e.stdout.Reset()
+	if err := e.machine().Enable(t.Context(), inner, choices(proxytest.WithProxy), e.io()); err != nil {
+		t.Fatalf("enable: %v\nstdout: %s", err, e.stdout)
+	}
+	if want := "This directory is inside the enabled project at " + outer + ". Sessions started here from now on belong to this project."; !strings.Contains(e.stdout.String(), want) {
+		t.Errorf("enable inside an enabled project = %q, want %q", e.stdout, want)
+	}
+	if _, ok := e.sandbox.ActiveGrant(inner); !ok {
+		t.Fatal("enable below an enabled root made no project of its own")
+	}
+
+	e.stdout.Reset()
+	if err := e.machine().Disable(t.Context(), inner, false, e.io()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(e.stdout.String(), stillOuter) {
+		t.Errorf("disable of the inner project = %q, want %q", e.stdout, stillOuter)
+	}
+	if _, ok := e.sandbox.ActiveGrant(outer); !ok {
+		t.Fatal("disable of the inner project revoked the outer one")
+	}
+
+	e.stdout.Reset()
+	if err := e.machine().Disable(t.Context(), inner, false, e.io()); err != nil {
+		t.Fatal(err)
+	}
+	if out := e.stdout.String(); !strings.Contains(out, "This project is not enabled; nothing to do.") || !strings.Contains(out, stillOuter) {
+		t.Errorf("disable again = %q, want nothing to do and %q", out, stillOuter)
+	}
+	if _, ok := e.sandbox.ActiveGrant(outer); !ok {
+		t.Error("disable again in the inner root revoked the outer project")
+	}
+
+	e.service.Stub("POST", "/v1/data-deletions", fakeplatform.JSON(202, map[string]any{}))
+	if err := e.machine().Disable(t.Context(), inner, true, e.io()); err != nil {
+		t.Fatalf("disable --purge again: %v", err)
+	}
+	if got := lastDeletionHash(t, e); got != proxytest.ProjectIDHash(inner) {
+		t.Errorf("deletion requested for %q, want the inner project %q", got, proxytest.ProjectIDHash(inner))
+	}
+	if _, ok := e.sandbox.ActiveGrant(outer); !ok {
+		t.Error("disable --purge in the inner root revoked the outer project")
 	}
 }
