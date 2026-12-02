@@ -10,10 +10,14 @@
 //	    <session-digest>.heat           when a hook last named the session
 //	    <session-digest>.told           the session was told recording stopped
 //	    <path-digest>.pending           a registration waiting for a migration
+//	<dir>/cursors/                      cursors kept after their entries left
+//	    <cursor-digest>.json            one per session file
 //
 // A path digest is the first 16 bytes of the SHA-256 of the file's
-// path, in hex, and a session digest is the same of the session's name
-// as SessionOf gives it: the names tell no more than the files do.
+// path, in hex, a session digest is the same of the session's name
+// as SessionOf gives it, and a cursor digest the same of the session
+// id, a zero byte, and the file's place in the session as a segment
+// names it: the names tell no more than the files do.
 // Directories are 0700 and files 0600: the paths alone reveal what the
 // user works on.
 //
@@ -45,6 +49,11 @@
 // one. An entry file that does not parse is passed over, and never read
 // from its start again; Contents counts such files.
 //
+// A kept cursor is an entry file without path, subpath, and signals,
+// written when its entry is removed. The next entry made for the same
+// session and file, at any path and in any project, starts from it and
+// removes it; Prune removes one kept for 30 days.
+//
 // A pending registration is {"path":…,"subpath":…}: a file a hook
 // registered while the project's registry waited for its migration. It
 // is placed whole and never replaced, as an entry is, and the migration
@@ -58,13 +67,14 @@
 //
 // A change to the layout is one of three kinds. One that only adds a
 // key or a kind of file moves nothing: every writer of an entry or of
-// the project file writes back the keys it does not know, and a file in
+// the project file writes back the keys it does not know, a file in
 // the project directory whose extension a build does not know is
-// ignored. That holds for the keys of the file itself, not for a key
+// ignored, and a directory of the registry root is never a project.
+// Writing back holds for the keys of the file itself, not for a key
 // added inside signals, gaps, or bound, which a build that does not
 // know it drops when it rewrites the member: a key that must outlive
-// every writer is added to the file itself. An entry that a build must know more to read correctly
-// lists what it needs, by name, under "needs": a build that does not
+// every writer is added to the file itself. An entry that a build must
+// know more to read correctly lists what it needs, by name, under "needs": a build that does not
 // know one of the names does not list, read, warm, rewrite, or remove
 // the entry, and reads the rest of the project. A change of the whole
 // layout raises "version": a build that meets one it does not know
@@ -149,9 +159,9 @@ type projectFile struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// RegisterAll adds each of paths to projectIDHash's registry with a
-// zero cursor, recording where the session ran relative to the project
-// root. Registering a path that is already registered changes nothing,
+// RegisterAll adds each of paths to projectIDHash's registry with the
+// cursor kept for its session and file, or a zero one, recording where
+// the session ran relative to the project root. Registering a path that is already registered changes nothing,
 // its subpath included: the first registration of a session's file is
 // the one that knows where it ran. When every path is registered
 // already, nothing is written. Each path must be absolute: it is the
@@ -388,9 +398,9 @@ func (r *Registry) Unregister(projectIDHash string) error {
 
 // leave removes the entries of held, whose locks the caller holds,
 // from projectIDHash's registry, leaving the project's other entries in
-// place, and reports how many it removed. What reading their files
-// noticed is kept in the project file, in one write for them all,
-// before any of them is removed, and a session whose last entry is
+// place, and reports how many it removed. Each one's cursor is kept,
+// and what reading their files noticed is kept in the project file, in
+// one write for them all, before any of them is removed, and a session whose last entry is
 // removed loses its heat and its told mark with it. An entry removed
 // already is in the wanted state; an entry that needs what this build
 // does not know, or whose file does not parse, is left as it is. It is
@@ -404,6 +414,9 @@ func (r *Registry) leave(projectIDHash string, held []*heldEntry) (removed int, 
 		e, ok, err := h.read()
 		if err != nil || !ok || !e.readable() {
 			continue
+		}
+		if err := r.keepCursor(e); err != nil {
+			return 0, err
 		}
 		leaving = append(leaving, h)
 		if e.Signals != nil {

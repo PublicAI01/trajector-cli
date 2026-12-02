@@ -31,9 +31,9 @@ func gone(path string) bool {
 // entry nothing reads again: its session is cold at now and its file
 // is gone. A hot entry is left to its reader, which drops it once it
 // finds the file gone. An entry whose file is still there, or only out
-// of reach, is never dropped: a hook that names the file again would register it from
-// byte 0, and the segments read from there would take indexes already
-// sent with other lines.
+// of reach, is never dropped: its cursor is kept for 30 days only, and
+// a hook that names the file after that registers it from byte 0,
+// under indexes already sent with other lines.
 func (f File) prunable(now time.Time, alive func(pid int) bool) bool {
 	return !f.Hot(now, alive) && gone(f.Path)
 }
@@ -51,7 +51,8 @@ var beforePruneLock = func(string) {}
 // removed entries noticed is kept in the project file, in one write
 // for them all, before any of them is removed. A session whose last
 // entry is removed loses its heat and its told mark with it, as it does
-// when a reader removes that entry.
+// when a reader removes that entry. Every cursor kept for 30 days at
+// now, of any project, is removed first.
 //
 // Each entry is judged again under its lock, since its file may have
 // come back or its session been named meanwhile, and one another
@@ -59,6 +60,7 @@ var beforePruneLock = func(string) {}
 // is in no hurry; a project in the layout before this one is refused
 // with ErrMigrationPending, as every reading of it is.
 func (r *Registry) Prune(projectIDHash string, now time.Time, alive func(pid int) bool) (removed int, err error) {
+	r.dropStaleCursors(now)
 	_, entries, _, err := r.listAll(projectIDHash)
 	if err != nil {
 		return 0, err

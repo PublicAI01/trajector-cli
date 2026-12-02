@@ -119,6 +119,11 @@ hold a move into the project that does not say where the session came
 from; the lines before it are kept only when they state the directory
 they were written in and every such directory is covered. Enabling the project again does not read the file
 from its start, so its lines are never stored and sent a second time.
+When this device stops following a session file, it keeps how far it
+read the file and the message ids it consumed, without the file's
+path, so that it goes on from there when the file is followed again.
+What it keeps is removed at the next upgrade or `trajector doctor`
+once it is 30 days old.
 
 The registry of the files being read is kept per project, in a project
 file and a directory beside it. Each file read has an entry of its

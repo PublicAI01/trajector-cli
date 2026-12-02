@@ -71,13 +71,27 @@ func readEntryFile(file string) (entryFile, error) {
 
 // create writes e as a new entry, and leaves an entry that is there
 // already as it is, readable or not: a registration never replaces an
-// entry.
+// entry. A new entry starts from the cursor kept for its session and
+// file, and takes its subpath from e.
 func (r *Registry) create(projectIDHash string, e entryFile) error {
+	target := r.entryPath(projectIDHash, e.Path)
+	if _, err := os.Lstat(target); err == nil {
+		return nil
+	}
+	kept, ok := r.keptCursor(e.Path)
+	if ok {
+		kept.Subpath = e.Subpath
+		e = kept
+	}
 	data, err := encode(e)
 	if err != nil {
 		return err
 	}
-	return placeNew(r.entryPath(projectIDHash, e.Path), data, true)
+	if err := placeNew(target, data, true); err != nil || !ok {
+		return err
+	}
+	r.dropKeptCursor(e.Path)
+	return nil
 }
 
 // checkExt names the file TakesNewEntries places. No reading of the

@@ -4,6 +4,17 @@ All notable changes to trajector are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- A session file that Claude Code moves away and back, as it does when
+  a session enters and leaves a worktree, is recorded in full. Before,
+  trajector read the file again as a new one once it came back, and the
+  lines written after that were not recorded. Now trajector keeps how
+  far it read each session file for 30 days after it stops following
+  it, and goes on from there.
+
 ## [0.8.0] - 2026-11-24
 
 ### Changed
