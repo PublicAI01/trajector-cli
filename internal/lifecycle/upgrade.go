@@ -244,7 +244,8 @@ func (m *Machine) VerifyUpgrade(ctx context.Context) error {
 	return nil
 }
 
-// settleRegistries migrates the registry of every enabled project
+// settleRegistries removes the registry of every disabled project
+// (unregisterDisabled), migrates the registry of every enabled project
 // whose registry is in the layout before this build's, and then prunes
 // it of the entries whose session file is gone. Last, each session
 // file with an entry in two projects keeps only its entry in the
@@ -254,6 +255,7 @@ func (m *Machine) VerifyUpgrade(ctx context.Context) error {
 // by the next reader of the project, and a registry left unpruned costs
 // only time.
 func (m *Machine) settleRegistries() {
+	m.unregisterDisabled()
 	grants := m.enabledGrants()
 	for _, g := range grants {
 		_ = m.registry.Migrate(g.ProjectIDHash, m.deps.Now(), follow.ProcessAlive)
@@ -262,7 +264,8 @@ func (m *Machine) settleRegistries() {
 	m.giveWay(grants)
 }
 
-// settleRegistriesApart prunes the registry of every enabled project,
+// settleRegistriesApart removes the registry of every disabled project
+// (unregisterDisabled), prunes the registry of every enabled project,
 // and leaves each project whose registry waits for its migration to
 // the one-shot reader. Last, each session file with an entry in two
 // projects keeps only its entry in the nearer one (giveWay). It is for
@@ -272,12 +275,40 @@ func (m *Machine) settleRegistries() {
 // so none is run here. Nothing fails the caller, as in
 // settleRegistries.
 func (m *Machine) settleRegistriesApart(ctx context.Context) {
+	m.unregisterDisabled()
 	grants := m.enabledGrants()
 	for _, g := range grants {
 		_, err := m.registry.Prune(g.ProjectIDHash, m.deps.Now(), follow.ProcessAlive)
 		m.leaveMigrationToReader(ctx, g.RootPath, err)
 	}
 	m.giveWay(grants)
+}
+
+// unregisterDisabled removes the registry of every project whose grants
+// are all revoked, as disable does, cursors kept. A disable stopped
+// between the two leaves the registry, and its entries keep every other
+// project from making one for their session files while no hook of its
+// own serves them. A project the routing table holds no grant of is
+// left alone, and so is every project when the table cannot be read.
+func (m *Machine) unregisterDisabled() {
+	grants, err := m.routes.All()
+	if err != nil {
+		return
+	}
+	disabled := map[string]bool{}
+	for _, g := range grants {
+		if g.Revoked {
+			disabled[g.ProjectIDHash] = true
+		}
+	}
+	for _, g := range grants {
+		if !g.Revoked {
+			delete(disabled, g.ProjectIDHash)
+		}
+	}
+	for hash := range disabled {
+		_ = m.registry.Unregister(hash)
+	}
 }
 
 // giveWay removes the entry of every enabled project whose session file

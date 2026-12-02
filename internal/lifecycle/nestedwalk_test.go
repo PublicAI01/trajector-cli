@@ -176,3 +176,139 @@ func TestASessionFileWithAnEntryInAnOuterAndAnInnerProjectKeepsTheInnerOneOnFrom
 		})
 	}
 }
+
+// registrySettles are the two runs that settle this device's registries:
+// doctor in dir, and the finish of an upgrade. walks says the run
+// registers the earlier sessions of dir's project itself.
+var registrySettles = []struct {
+	name  string
+	walks bool
+	run   func(e *env, dir string) error
+}{
+	{"doctor", true, func(e *env, dir string) error {
+		_, err := e.machine().Doctor(e.t.Context(), dir, e.io())
+		return err
+	}},
+	{"finish of an upgrade", false, func(e *env, _ string) error {
+		return e.machine().FinishUpgrade(e.t.Context())
+	}},
+}
+
+// innerRevokedWithItsEntry enables the project root and a directory
+// inside it as a project of its own, has the inner project read a
+// session of its own, and revokes the inner grant without removing its
+// registry, as a disable cut short after the revocation leaves it. It
+// returns the outer root, the inner root, the inner session file, the
+// inner entry as it was read, and an earlier session of the outer
+// project.
+func innerRevokedWithItsEntry(t *testing.T) (e *env, outer, inner, path string, read proxytest.RegisteredFile, atOuter string) {
+	t.Helper()
+	e = newEnv(t)
+	e.startProxy()
+	outer, inner = e.canonicalRoot(), e.below("inner")
+	path = e.earlierSessionIn(inner, "s-inner")
+	atOuter = e.earlierSessionIn(outer, "s-outer")
+	if err := e.machine().Enable(t.Context(), inner, choices(proxytest.WithProxy), e.io()); err != nil {
+		t.Fatalf("enable inner: %v\nstdout: %s", err, e.stdout)
+	}
+	e.machine().ReadSessionFiles(t.Context(), inner, discardIO())
+	files := e.registeredFiles(inner)
+	if len(files) != 1 || files[0].NextSegment == 0 {
+		t.Fatalf("inner registry = %+v, want its session read", files)
+	}
+	e.enable(proxytest.WithProxy)
+	e.sandbox.RevokeProject(inner, "")
+	e.sentSegments()
+	return e, outer, inner, path, files[0], atOuter
+}
+
+func TestTheEntriesOfAProjectWhoseGrantIsRevokedLeaveAndTheProjectAboveGoesOnFromTheirCursors(t *testing.T) {
+	for _, settle := range registrySettles {
+		t.Run(settle.name, func(t *testing.T) {
+			e, outer, inner, path, read, atOuter := innerRevokedWithItsEntry(t)
+			unsent := e.sandbox.SeedSegment("inner-unsent", proxytest.ProjectIDHash(inner), time.Now())
+
+			if err := settle.run(e, outer); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := e.registeredPaths(inner); len(got) != 0 {
+				t.Errorf("inner registry = %q, want nothing", got)
+			}
+			if got := e.registeredPaths(outer); !slices.Contains(got, atOuter) {
+				t.Errorf("outer registry = %q, want its own %s still in it", got, atOuter)
+			}
+			if got := e.registeredPaths(outer); settle.walks && !slices.Contains(got, path) {
+				t.Errorf("outer registry after its walk = %q, want %s in it", got, path)
+			}
+			if !slices.ContainsFunc(e.sandbox.Records(), func(r proxytest.Record) bool { return r.ID == unsent }) {
+				t.Errorf("the inner project's record %s not uploaded yet was deleted", unsent)
+			}
+			if got := deletionHashes(t, e); len(got) != 0 {
+				t.Errorf("deletions requested for %q, want none", got)
+			}
+
+			e.sessionStartedIn(inner)
+			e.machine().SessionProgressed(t.Context(), inner, lifecycle.HookInput{SessionID: "s-inner", SessionPath: path, Cwd: inner, HookEvent: "Stop"})
+			var taken []proxytest.RegisteredFile
+			for _, f := range e.registeredFiles(outer) {
+				if f.Path == path {
+					taken = append(taken, f)
+				}
+			}
+			if len(taken) != 1 || taken[0].NextSegment != read.NextSegment {
+				t.Fatalf("outer entry of the inner session = %+v, want one on from %+v", taken, read)
+			}
+			appendLine(t, path, `{"type":"user","message":{"id":"s-inner-2"}}`)
+			e.machine().ReadSessionFiles(t.Context(), outer, discardIO())
+			if got := e.sentSegments(); !slices.Equal(got["s-inner/main"], []int{read.NextSegment}) {
+				t.Errorf("segments sent after = %v, want index %d alone for s-inner", got, read.NextSegment)
+			}
+		})
+	}
+}
+
+func TestARegistryIsNotRemovedWhenTheRoutingTableCannotBeRead(t *testing.T) {
+	for _, settle := range registrySettles {
+		t.Run(settle.name, func(t *testing.T) {
+			e, outer, inner, path, _, atOuter := innerRevokedWithItsEntry(t)
+			if err := os.WriteFile(e.layout().RoutingTable(), []byte("not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			_ = settle.run(e, outer)
+
+			if got := e.registeredPaths(inner); !slices.Equal(got, []string{path}) {
+				t.Errorf("inner registry = %q, want %s still in it", got, path)
+			}
+			if got := e.registeredPaths(outer); !slices.Equal(got, []string{atOuter}) {
+				t.Errorf("outer registry = %q, want %s still in it", got, atOuter)
+			}
+		})
+	}
+}
+
+func TestTheEntriesOfAProjectEnabledAgainAfterItWasDisabledStay(t *testing.T) {
+	for _, settle := range registrySettles {
+		t.Run(settle.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.startProxy()
+			root := e.canonicalRoot()
+			e.enable(proxytest.WithProxy)
+			if err := e.machine().Disable(t.Context(), root, false, e.io()); err != nil {
+				t.Fatal(err)
+			}
+			e.enable(proxytest.WithProxy)
+			path := e.putSessionFile("-work-sample/again.jsonl", firstLine)
+			e.registerFile(root, path, "")
+
+			if err := settle.run(e, root); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := e.registeredPaths(root); !slices.Contains(got, path) {
+				t.Errorf("registry = %q, want %s still in it", got, path)
+			}
+		})
+	}
+}

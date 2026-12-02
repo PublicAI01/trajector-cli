@@ -116,8 +116,9 @@ func (m *Machine) doctorOpen(ctx context.Context, dir string, reading sessionFil
 	// While an upgrade is running the files beside the binary are its
 	// own, and the sweep leaves them to it.
 	selfupdate.SweepResidue(m.installation())
-	// Each enabled project's registry is migrated and pruned of the
-	// entries whose session file is gone, as an upgrade does. That is
+	// Each disabled project's registry is removed, and each enabled
+	// project's registry is migrated and pruned of the entries whose
+	// session file is gone, as an upgrade does. That is
 	// housekeeping too, swept without a finding, and before the
 	// diagnosis, so the counts it states are what is left.
 	m.settleRegistries()

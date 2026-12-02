@@ -149,7 +149,8 @@ The layout has a number, kept in the project file. A version that
 meets a number it does not know stops reading that project's session
 files and changes nothing in the registry, with one exception:
 `trajector disable` removes the project's registry whatever its
-layout. The project file names the lowest version that reads it. Releases before 0.8.0 kept one file per
+layout, and `trajector doctor` and the finish of an upgrade remove the
+registry that a disable stopped early left in place. The project file names the lowest version that reads it. Releases before 0.8.0 kept one file per
 project, and they stop in this way when they meet the layout above,
 for example after a downgrade. A version that meets the earlier layout
 migrates the project before it reads it, once, and the cursors carry
