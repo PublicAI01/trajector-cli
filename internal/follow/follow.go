@@ -175,7 +175,8 @@ type projectFile struct {
 // file. A project whose registry waits for its migration keeps each
 // path as a pending registration, which the migration makes an entry
 // of, and the registration is refused with ErrMigrationPending: nothing
-// here waits for a migration.
+// here waits for a migration. A path whose cursor is in an entry another
+// holds is left unregistered, for the next registration of it.
 func (r *Registry) RegisterAll(projectIDHash string, paths []string, subpath string) error {
 	for _, path := range paths {
 		if !filepath.IsAbs(path) {
@@ -199,7 +200,7 @@ func (r *Registry) RegisterAll(projectIDHash string, paths []string, subpath str
 	}
 	moved := r.movedEntries(projectIDHash, paths)
 	for _, path := range paths {
-		if err := r.create(projectIDHash, entryFile{Path: path, Subpath: subpath}, moved); err != nil {
+		if err := r.create(projectIDHash, entryFile{Path: path, Subpath: subpath}, moved); err != nil && !errors.Is(err, errMovedEntryHeld) {
 			return err
 		}
 	}

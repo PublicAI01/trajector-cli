@@ -55,17 +55,21 @@ func notAtItsPath(path string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
+// errMovedEntryHeld refuses to make an entry while another holds the
+// entry whose cursor it would take over: made from anything else, it
+// would count indexes already sent. A later registration tries again.
+var errMovedEntryHeld = errors.New("follow: the entry to take over is held")
+
 // takeOver makes the entry e, at target, from the cursor of the entry
 // m names, and removes that one, under its lock. ok is false when that
-// entry could not be held or is no longer one to take over; nothing is
-// written then. The new entry is placed before the old one leaves, so a
+// entry is no longer one to take over; nothing is written then. The new entry is placed before the old one leaves, so a
 // process that dies in between leaves both: the old one's reader finds
 // its file gone and removes it, and the cursor it keeps is not taken up
 // while the new entry stands.
 func (r *Registry) takeOver(m movedEntry, target string, e entryFile) (ok bool, err error) {
 	held, ok := r.lockEntry(m.projectIDHash, m.path, entryLockWait)
 	if !ok {
-		return false, nil
+		return true, errMovedEntryHeld
 	}
 	defer held.unlock()
 	old, ok, err := held.read()

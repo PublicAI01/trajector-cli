@@ -1006,6 +1006,38 @@ func TestMigrate_MakesAnEntryOfAFileRegisteredWhileTheRegistryWaitedAndKeepsAnEa
 	}
 }
 
+func TestMigrate_KeepsAPendingRegistrationWhoseMovedEntryIsHeldForALaterOne(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "follow")
+	earlier := filepath.Join(t.TempDir(), "sid-1.jsonl")
+	writeFile(t, earlier, userLine(1))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := follow.Open(dir)
+	path := mainPath(t)
+	writeFile(t, path, userLine(1))
+	mustRegister(t, r, otherProject, path)
+	if err := registryv1.Write(dir, project, registryv1.Registry{Files: []registryv1.Entry{{Path: earlier, Offset: 9, NextSegment: 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	if err := r.RegisterAll(project, []string{moved}, ""); !errors.Is(err, follow.ErrMigrationPending) {
+		t.Fatalf("RegisterAll() while the registry waits = %v, want ErrMigrationPending", err)
+	}
+	release := follow.HoldEntry(t, r, otherProject, path)
+	defer release()
+	follow.SetEntryLockWait(t, 20*time.Millisecond)
+
+	if err := r.Migrate(project, time.Now(), follow.ProcessAlive); err != nil {
+		t.Fatalf("Migrate() = %v, want the migration finished", err)
+	}
+
+	if _, err := os.Stat(pendingFileOf(dir, moved)); err != nil {
+		t.Errorf("pending registration while its moved entry is held: stat = %v, want it kept", err)
+	}
+}
+
 func TestMigrate_MakesAnEntryOfAPendingRegistrationPlacedAfterItsCopyIsRemoved(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "follow")
 	sessions := t.TempDir()

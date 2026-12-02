@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PublicAI01/trajector-cli/internal/follow"
 )
@@ -105,6 +106,54 @@ func TestTakeOver_AnotherProjectGoesOnFromTheEntryWhoseFileMovedIntoItAndBack(t 
 	}
 	if files, err := a.registry.Files(otherProject); err != nil || len(files) != 0 {
 		t.Errorf("Files(other project) = %+v, %v, want its entry gone with the file", files, err)
+	}
+}
+
+func TestTakeOver_ANewPathWhoseMovedEntryIsHeldIsRegisteredOnlyOnceItCanBeTakenOver(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	second := assistantLine("m2", 0, "two")
+	appendFile(t, moved, second)
+	release := follow.HoldEntry(t, a.registry, project, path)
+	follow.SetEntryLockWait(t, 20*time.Millisecond)
+
+	a.register(moved, "")
+
+	if paths, err := registeredPaths(a.registry); err != nil || !slices.Equal(paths, []string{path}) {
+		t.Errorf("Contents().Paths while the moved entry is held = %q, %v, want no entry made for the new path", paths, err)
+	}
+	release()
+	a.register(moved, "")
+	n := len(a.handed)
+	a.reader.Advance(moved)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed once the entry was let go: indexes %v lines %q, want only the new line under index %d", indexes, lines, before.NextSegment)
+	}
+}
+
+func TestTakeOver_AnEntryWhoseFileCameBackToItsPathWhileItWasHeldIsNotTakenOver(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	release := follow.HoldEntry(t, a.registry, project, path)
+	follow.SetEntryLockWait(t, 5*time.Second)
+	registered := make(chan error)
+	go func() { registered <- a.registry.RegisterAll(project, []string{moved}, "") }()
+	time.Sleep(200 * time.Millisecond)
+	writeFile(t, path, assistantLine("m1", 0, "one"))
+	release()
+	if err := <-registered; err != nil {
+		t.Fatal(err)
+	}
+
+	if f := a.entry(path); !sameFile(f, before) {
+		t.Errorf("entry of the file back at its path = %+v, want it as it was: %+v", f, before)
 	}
 }
 

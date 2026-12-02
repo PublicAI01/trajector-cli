@@ -696,7 +696,8 @@ func (r *Registry) registerPending(projectIDHash string, paths []string, subpath
 // projectIDHash, and removes it. An entry that stands for its path is
 // left as it is, whatever it holds: what the earlier layout kept about
 // the file wins over a registration that knows nothing about reading
-// it. A pending registration that cannot be read is left where it is.
+// it. A pending registration that cannot be read is left where it is,
+// and so is one whose cursor is in an entry another holds.
 func (r *Registry) takePending(projectIDHash string) error {
 	dir := r.projectDir(projectIDHash)
 	names, err := os.ReadDir(dir)
@@ -715,7 +716,10 @@ func (r *Registry) takePending(projectIDHash string) error {
 		if !ok {
 			continue
 		}
-		if err := r.create(projectIDHash, entryFile{Path: p.Path, Subpath: p.Subpath}, r.movedEntries(projectIDHash, []string{p.Path})); err != nil {
+		switch err := r.create(projectIDHash, entryFile{Path: p.Path, Subpath: p.Subpath}, r.movedEntries(projectIDHash, []string{p.Path})); {
+		case errors.Is(err, errMovedEntryHeld):
+			continue
+		case err != nil:
 			return err
 		}
 		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {

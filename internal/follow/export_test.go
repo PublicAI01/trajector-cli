@@ -84,3 +84,14 @@ func AfterMigrationSteps(t testing.TB, at func(step int)) {
 
 // PlaceNew puts data at target as a new entry file is put there.
 func PlaceNew(target string, data []byte) error { return placeNew(target, data, true) }
+
+// HoldEntry holds the entry registered for path as a reader does, until
+// release is called.
+func HoldEntry(t testing.TB, r *Registry, projectIDHash, path string) (release func()) {
+	t.Helper()
+	held, ok := r.lockEntry(projectIDHash, path, entryLockWait)
+	if !ok {
+		t.Fatal("follow: the entry could not be locked")
+	}
+	return func() { held.unlock() }
+}
