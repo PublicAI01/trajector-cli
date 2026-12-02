@@ -243,7 +243,7 @@ func TestSessionEndedStartsAReaderThatExitsCleanly(t *testing.T) {
 	e.machine().SessionEnded(t.Context(), e.project, lifecycle.HookInput{SessionPath: main, Cwd: e.project})
 
 	args, exit := trajector.AwaitRun(10 * time.Second)
-	if want := "hook read " + e.project; args != want || exit != 0 {
+	if want := "hook read " + e.canonicalRoot(); args != want || exit != 0 {
 		t.Errorf("the spawned reader ran %q and exited %d, want %q and 0", args, exit, want)
 	}
 }

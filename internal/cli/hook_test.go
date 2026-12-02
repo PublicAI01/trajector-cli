@@ -13,6 +13,7 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/harness/clitest"
 	"github.com/PublicAI01/trajector-cli/internal/harness/procbin"
 	"github.com/PublicAI01/trajector-cli/internal/harness/proxytest"
+	"github.com/PublicAI01/trajector-cli/internal/lifecycle"
 	"github.com/PublicAI01/trajector-cli/internal/proxylife"
 )
 
@@ -32,6 +33,7 @@ func newHookEnv(t *testing.T) *hookEnv {
 	procbin.Self(t, "cli")
 	configDir := filepath.Join(t.TempDir(), "claude")
 	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	t.Setenv(lifecycle.ProjectDirEnv, "")
 	return &hookEnv{Env: e, t: t, configDir: configDir}
 }
 
@@ -243,6 +245,25 @@ func TestHook_ProjectNotEnabledRegistersNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(h.Layout().FollowDir()); !os.IsNotExist(err) {
 		t.Errorf("the registry directory exists for a project that was never enabled (stat: %v)", err)
+	}
+}
+
+func TestHook_AsksWithTheDirectoryTheSessionWasStartedInBeforeItsOwn(t *testing.T) {
+	h := newHookEnv(t)
+	h.StartProxy()
+	h.enabled()
+	path := h.sessionFile("-work-sample/0f1e2d3c.jsonl")
+	t.Setenv(lifecycle.ProjectDirEnv, h.ProjectRoot())
+	t.Chdir(t.TempDir())
+	input, err := json.Marshal(map[string]string{"transcript_path": path, "hook_event_name": "SessionStart"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertSilentSuccess(t, h.RunInput(string(input), "hook", "ensure-proxy"))
+
+	if got := h.registered(); !slices.Equal(got, []string{path}) {
+		t.Errorf("registry = %q, want %s", got, path)
 	}
 }
 

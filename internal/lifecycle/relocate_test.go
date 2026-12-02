@@ -428,3 +428,25 @@ func TestAProjectDisabledAndEnabledAgainSendsEveryLineOnceUnderANewSegmentIndex(
 		})
 	}
 }
+
+func TestASessionStartedAtTheRootThatMovesIntoAnotherEnabledProjectIsSentByThatProject(t *testing.T) {
+	r := newRelocation(t)
+	r.e.sessionStartedIn(r.root)
+	r.readThreeTurnsAtTheRoot()
+	other, otherSessions := r.anotherEnabledProject()
+
+	r.move(r.home, otherSessions, other)
+	r.hook(otherSessions, other)
+	for range 3 {
+		r.turn(otherSessions, other)
+		r.readIn(other)
+	}
+
+	if got := r.e.registeredPaths(other); !slices.Equal(got, []string{r.mainIn(otherSessions), r.agentIn(otherSessions)}) {
+		t.Errorf("registry of the project moved into = %q, want both files of the session", got)
+	}
+	if got := r.e.registeredPaths(r.root); len(got) != 0 {
+		t.Errorf("registry of the project left = %q, want nothing", got)
+	}
+	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+}

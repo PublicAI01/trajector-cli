@@ -91,7 +91,7 @@ func TestAHookLeavesARegistryWaitingForItsMigrationToAReaderItStartsAndKeepsTheF
 			if pending := e.sandbox.PendingRegistrations(proxytest.ProjectIDHash(root)); !slices.Equal(pending, []string{main}) {
 				t.Errorf("pending registrations = %q, want the session file the hook named, kept for the migration", pending)
 			}
-			if args, _ := trajector.AwaitRun(10 * time.Second); args != oneShotReaderOf(e.project) {
+			if args, _ := trajector.AwaitRun(10 * time.Second); args != oneShotReaderOf(root) {
 				t.Errorf("the hook started %q, want the one-shot reader of the project", args)
 			}
 		})
@@ -114,7 +114,7 @@ func TestASessionFileAHookNamedWhileAnotherProcessMigratedIsReadOnceTheMigration
 	release := e.sandbox.MigratingElsewhere(proxytest.ProjectIDHash(root))
 
 	e.machine().SessionProgressed(t.Context(), e.project, lifecycle.HookInput{SessionPath: main, Cwd: e.project, HookEvent: "Stop"})
-	if args, _ := trajector.AwaitRun(10 * time.Second); args != oneShotReaderOf(e.project) {
+	if args, _ := trajector.AwaitRun(10 * time.Second); args != oneShotReaderOf(root) {
 		t.Fatalf("the hook started %q, want the one-shot reader of the project", args)
 	}
 	release()

@@ -10,7 +10,7 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/report"
 )
 
-// ObserveGitSnapshot records what the repository the hook ran in looks
+// ObserveGitSnapshot records what the repository the session is in looks
 // like at this moment: which commit is checked out, which branch names
 // it, and which paths differ from the commit it is compared against. No
 // file content is read.
@@ -20,21 +20,26 @@ import (
 // be completed ends the observation, and the session is never told. The
 // commands it runs are bounded by the observer's own deadline.
 //
-// Nothing is observed unless the hook ran inside an enabled project
-// whose recording the routing table still clears — the same question
+// Nothing is observed unless dir belongs to an enabled project whose
+// recording the routing table still clears — the same question
 // the proxy asks before it records, so one device-wide pause stops
 // every recording path. A directory outside the project, one that is
 // not inside a repository, and a repository with no commit yet are all
 // the same answer: there is nothing to observe.
-func (m *Machine) ObserveGitSnapshot(ctx context.Context, cwd string, hook HookInput) {
-	// Asked before anything is opened or run: the hook after a shell
-	// tool use runs on every command, and almost none of them can have
-	// made a commit.
+func (m *Machine) ObserveGitSnapshot(ctx context.Context, dir string, hook HookInput) {
+	m.observeGitSnapshot(ctx, func() string { return dir }, hook)
+}
+
+// observeGitSnapshot is ObserveGitSnapshot with the directory asked for
+// only once the hook is one that observes. The hook after a shell tool
+// use runs on every command, almost none of them can have made a
+// commit, and asking for the directory reads the routing table.
+func (m *Machine) observeGitSnapshot(ctx context.Context, sessionDir func() string, hook HookInput) {
 	why, ok := gitsnapshot.ObserveReason(hook.HookEvent, hook.Command(), hook.ReportedCommit())
 	if !ok {
 		return
 	}
-	st, err := m.Project(cwd)
+	st, err := m.Project(sessionDir())
 	if err != nil || !st.Enabled {
 		return
 	}

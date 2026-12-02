@@ -89,8 +89,8 @@ const cloudPlaceholder = "cloud-transcript.jsonl"
 
 // registerSessionFile registers the session file a hook was told about,
 // and the agent files beside it, for reading on the project's behalf.
-// It registers only when the hook ran inside an enabled project and the
-// path names a file Claude Code writes on this machine: under the
+// It registers only when dir belongs to an enabled project and the path
+// names a file Claude Code writes on this machine: under the
 // session files root, not the placeholder a cloud session hands a local
 // hook, and not written by a Claude Code on the Windows side of a WSL
 // boundary, whose files this process cannot reach.
@@ -98,7 +98,7 @@ const cloudPlaceholder = "cloud-transcript.jsonl"
 // not learn what the hook did, and the registry is where the outcome
 // is read afterwards. Registering is idempotent, so every hook of a
 // session may call it.
-func (m *Machine) registerSessionFile(cwd string, hook HookInput) (registered bool, err error) {
+func (m *Machine) registerSessionFile(dir string, hook HookInput) (registered bool, err error) {
 	path := hook.SessionPath
 	if path == "" || claudesettings.WindowsSideClaude("", path) || !filepath.IsAbs(path) {
 		return false, nil
@@ -107,7 +107,7 @@ func (m *Machine) registerSessionFile(cwd string, hook HookInput) (registered bo
 	if !discover.UnderSessionFiles(m.claude().ConfigDir, path) || filepath.Base(path) == cloudPlaceholder {
 		return false, nil
 	}
-	st, err := m.Project(cwd)
+	st, err := m.Project(dir)
 	if err != nil {
 		return false, err
 	}
@@ -137,12 +137,12 @@ func (m *Machine) registerSessionFile(cwd string, hook HookInput) (registered bo
 // A project whose registry is waiting for its migration is not marked,
 // and its file is kept as a pending registration: the hook leaves the
 // migration to the one-shot reader.
-func (m *Machine) followSession(ctx context.Context, cwd string, hook HookInput, ended bool) {
-	registered, err := m.registerSessionFile(cwd, hook)
-	if m.leaveMigrationToReader(ctx, cwd, err) || err != nil || !registered {
+func (m *Machine) followSession(ctx context.Context, dir string, hook HookInput, ended bool) {
+	registered, err := m.registerSessionFile(dir, hook)
+	if m.leaveMigrationToReader(ctx, dir, err) || err != nil || !registered {
 		return
 	}
-	st, err := m.Project(cwd)
+	st, err := m.Project(dir)
 	if err != nil {
 		return
 	}
@@ -155,7 +155,7 @@ func (m *Machine) followSession(ctx context.Context, cwd string, hook HookInput,
 	}
 	err = m.proxy.Progress(ctx, apiproxy.Progress{ProjectIDHash: st.Hash, Path: path, End: ended})
 	if err != nil {
-		_ = m.spawnReader(ctx, cwd)
+		_ = m.spawnReader(ctx, dir)
 	}
 }
 

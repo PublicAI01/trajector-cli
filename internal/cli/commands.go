@@ -261,6 +261,7 @@ func (a *app) hookCmd(ctx context.Context, args []string) int {
 		// failure here is silent. The hint goes out as a message for the
 		// user: this hook runs at SessionStart, where plain text on
 		// stdout is sent to the model and not shown.
+		hook := a.hookInput()
 		m, cwd, err := a.prelude()
 		if err != nil {
 			return 0
@@ -268,7 +269,7 @@ func (a *app) hookCmd(ctx context.Context, args []string) int {
 		var hint bytes.Buffer
 		streams := a.io()
 		streams.Out = &hint
-		m.Discovery(cwd, streams)
+		m.Discovery(m.SessionDir(cwd, hook), streams)
 		if hint.Len() == 0 {
 			return 0
 		}

@@ -1,10 +1,12 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"path/filepath"
 
 	"github.com/PublicAI01/trajector-cli/internal/claudesettings"
+	"github.com/PublicAI01/trajector-cli/internal/consent"
 	"github.com/PublicAI01/trajector-cli/internal/report"
 )
 
@@ -25,6 +27,45 @@ import (
 // because no other caller says them; which sessions hear it, and how
 // often, is decided here.
 
+// ProjectDirEnv is the variable Claude Code sets for every hook, naming
+// the directory the session was started in. Neither `cd` nor entering a
+// worktree changes it.
+const ProjectDirEnv = "CLAUDE_PROJECT_DIR"
+
+// SessionDir is the directory a hook asks which project its session
+// belongs to. It asks with the directory the session was started in;
+// without one, with the directory the hook input names; without that,
+// with the directory the hook process runs in. Where the hook process
+// runs differs between the hosts of Claude Code, so it is only the last
+// resort. A directory that belongs to no enabled root is the answer as
+// it is: the session belongs to no project, wherever it goes later.
+//
+// A session stays in the project it was started in while its current
+// directory is at or below that project's root, a directory with a
+// grant of its own included. When the current directory is outside
+// that root and belongs to another enabled root, the hook asks about
+// that project: a session whose file Claude Code moved there is
+// registered for it, and one that only changed directory keeps the
+// entry it has, which followSession finds. When the current directory
+// belongs to no enabled root, the session is still in the first.
+func (m *Machine) SessionDir(processDir string, hook HookInput) string {
+	dir := cmp.Or(m.deps.Getenv(ProjectDirEnv), hook.Cwd, processDir)
+	g, ok, err := m.routes.Nearest(dir)
+	if err != nil || !ok {
+		return dir
+	}
+	if hook.Cwd == "" {
+		return g.RootPath
+	}
+	if _, inside := consent.ProjectPosition(g.RootPath, hook.Cwd); inside {
+		return g.RootPath
+	}
+	if now, ok, err := m.routes.Nearest(hook.Cwd); err == nil && ok {
+		return now.RootPath
+	}
+	return g.RootPath
+}
+
 // SessionStarting is the moment a session can begin work: the capture
 // proxy is up, the session's file is followed, and the repository is
 // observed. The hook that calls this also runs on the later prompts of
@@ -41,14 +82,15 @@ import (
 // not be brought up hears that instead, and stays untold about the
 // device: one hook writes one line, and the failure the user can act on
 // now is the one worth that line.
-func (m *Machine) SessionStarting(ctx context.Context, cwd string, hook HookInput, streams IO) (tell bool, err error) {
-	err = m.EnsureProxy(ctx, cwd, streams)
+func (m *Machine) SessionStarting(ctx context.Context, processDir string, hook HookInput, streams IO) (tell bool, err error) {
+	dir := m.SessionDir(processDir, hook)
+	err = m.EnsureProxy(ctx, dir, streams)
 	m.startUpgradeCheck(ctx)
-	m.followAndObserve(ctx, cwd, hook, false)
+	m.followAndObserve(ctx, dir, hook, false)
 	if err != nil {
 		return false, err
 	}
-	return m.tellSession(cwd, hook), nil
+	return m.tellSession(dir, hook), nil
 }
 
 // Progressed is what a session hears at the end of a turn: at most one
@@ -112,32 +154,34 @@ func launchSurface(stated string) LaunchSurface {
 // since the reading the hook asks for runs on its own. A device that
 // captures nothing of the session says that instead, once, and says
 // nothing of reasoning while it stays so.
-func (m *Machine) SessionProgressed(ctx context.Context, cwd string, hook HookInput) Progressed {
-	m.followSession(ctx, cwd, hook, false)
+func (m *Machine) SessionProgressed(ctx context.Context, processDir string, hook HookInput) Progressed {
+	dir := m.SessionDir(processDir, hook)
+	m.followSession(ctx, dir, hook, false)
 	if hook.HookEvent == claudesettings.EventSubagentStop {
 		return Progressed{}
 	}
-	if m.tellSession(cwd, hook) {
+	if m.tellSession(dir, hook) {
 		return Progressed{NothingRecorded: true}
 	}
-	surface, tell := m.tellReasoning(cwd, hook)
+	surface, tell := m.tellReasoning(dir, hook)
 	return Progressed{NoReasoning: tell, Surface: surface}
 }
 
 // SessionEnded is the moment a session closes. No failure of it is
 // reported: what outlasts the session is the file registered now, read
 // to its end, and what the repository looked like at the end.
-func (m *Machine) SessionEnded(ctx context.Context, cwd string, hook HookInput) (tell bool) {
-	m.followAndObserve(ctx, cwd, hook, true)
-	return m.tellSession(cwd, hook)
+func (m *Machine) SessionEnded(ctx context.Context, processDir string, hook HookInput) (tell bool) {
+	dir := m.SessionDir(processDir, hook)
+	m.followAndObserve(ctx, dir, hook, true)
+	return m.tellSession(dir, hook)
 }
 
 // ToolUsed is the moment after a session's tool ran. It rides on every
 // shell tool use, so it must cost a session as close to nothing as it
 // can: what the tool was given and what it answered are what decide
 // whether anything is observed, and every failure is silent.
-func (m *Machine) ToolUsed(ctx context.Context, cwd string, hook HookInput) {
-	m.ObserveGitSnapshot(ctx, cwd, hook)
+func (m *Machine) ToolUsed(ctx context.Context, processDir string, hook HookInput) {
+	m.observeGitSnapshot(ctx, func() string { return m.SessionDir(processDir, hook) }, hook)
 }
 
 // followAndObserve is what a session's opening and its close have in
@@ -150,9 +194,9 @@ func (m *Machine) ToolUsed(ctx context.Context, cwd string, hook HookInput) {
 // asks for, and the follow is what asks for it; a record written
 // after it would wait for a later flush. The opening has no such
 // flush to catch, so the order costs it nothing.
-func (m *Machine) followAndObserve(ctx context.Context, cwd string, hook HookInput, ended bool) {
-	m.ObserveGitSnapshot(ctx, cwd, hook)
-	m.followSession(ctx, cwd, hook, ended)
+func (m *Machine) followAndObserve(ctx context.Context, dir string, hook HookInput, ended bool) {
+	m.ObserveGitSnapshot(ctx, dir, hook)
+	m.followSession(ctx, dir, hook, ended)
 }
 
 // tellSession answers whether this session is the one to hear that the
@@ -167,11 +211,11 @@ func (m *Machine) followAndObserve(ctx context.Context, cwd string, hook HookInp
 // Everything about it fails silent. A session must not be blocked by
 // the attempt to tell it something, and a device whose registry cannot
 // be written is already saying enough.
-func (m *Machine) tellSession(cwd string, hook HookInput) bool {
+func (m *Machine) tellSession(dir string, hook HookInput) bool {
 	if hook.SessionPath == "" {
 		return false
 	}
-	st, err := m.observeProject(cwd)
+	st, err := m.observeProject(dir)
 	if err != nil || (!st.Enabled && st.TableUnreadable == nil) {
 		return false
 	}
@@ -200,11 +244,11 @@ func (m *Machine) tellSession(cwd string, hook HookInput) bool {
 // it: what it would hear is about the records, and there are none; the
 // day is not spent on it either. Everything about it fails silent, for
 // the reasons tellSession gives.
-func (m *Machine) tellReasoning(cwd string, hook HookInput) (LaunchSurface, bool) {
+func (m *Machine) tellReasoning(dir string, hook HookInput) (LaunchSurface, bool) {
 	if hook.SessionPath == "" {
 		return SurfaceUnknown, false
 	}
-	st, err := m.observeProject(cwd)
+	st, err := m.observeProject(dir)
 	if err != nil || !st.Enabled {
 		return SurfaceUnknown, false
 	}
