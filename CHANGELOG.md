@@ -33,6 +33,13 @@ All notable changes to trajector are documented here. The format follows
 - `trajector status`, `trajector doctor` and `trajector disable` work in
   any directory below an enabled project's root, and name the project.
   Before, they said the project was not enabled.
+- A session file that Claude Code moved from a directory outside the
+  project to another directory outside it, and then into the project,
+  is recorded from the move into the project when trajector reads it
+  for the first time. Before, the lines the session wrote in the first
+  directory were recorded too. On that first read, the lines before the
+  first move are recorded only when they were all written in the
+  project, also when that move leaves the project.
 
 ### Changed
 
