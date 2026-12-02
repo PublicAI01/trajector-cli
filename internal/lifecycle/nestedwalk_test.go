@@ -1,6 +1,7 @@
 package lifecycle_test
 
 import (
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,5 +97,82 @@ func TestAWalkOfAnOuterProjectLeavesTheSessionsOfAnInnerOneUntilItIsDisabled(t *
 	}
 	if len(taken) != 1 || taken[0].NextSegment != read[0].NextSegment || taken[0].Offset != read[0].Offset {
 		t.Errorf("outer entry of the inner session after the inner project was disabled = %+v, want it on from %+v", taken, read[0])
+	}
+}
+
+// sentSegments is the segment index of every segment stored since the
+// last call, by session file.
+func (e *env) sentSegments() map[string][]int {
+	e.t.Helper()
+	sent := map[string][]int{}
+	for _, rec := range e.takeRecords() {
+		if rec.Kind != "segment" {
+			continue
+		}
+		var seg struct {
+			SessionID    string `json:"session_id"`
+			File         string `json:"file"`
+			SegmentIndex int    `json:"segment_index"`
+		}
+		if err := json.Unmarshal(rec.Raw, &seg); err != nil {
+			e.t.Fatal(err)
+		}
+		key := seg.SessionID + "/" + cmpOrMain(seg.File)
+		sent[key] = append(sent[key], seg.SegmentIndex)
+	}
+	return sent
+}
+
+func TestASessionFileWithAnEntryInAnOuterAndAnInnerProjectKeepsTheInnerOneOnFromTheFurtherCursor(t *testing.T) {
+	for _, settle := range []struct {
+		name string
+		run  func(e *env)
+	}{
+		{"doctor", func(e *env) { e.doctor() }},
+		{"finish of an upgrade", func(e *env) {
+			if err := e.machine().FinishUpgrade(e.t.Context()); err != nil {
+				e.t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(settle.name, func(t *testing.T) {
+			proxytest.RequireSessionSources(t)
+			e := newEnv(t)
+			e.aProxylessTarget()
+			e.enableProject()
+			e.injectWithProxy()
+			outer, inner := e.canonicalRoot(), e.below("inner")
+			e.grantRoot(inner, "tok-inner")
+			proxytest.ProjectSettings(t, inner).Inject(e.deps.ExecPath, "")
+			path := filepath.Join(e.sessionFilesRoot(), discover.Encode(inner), nestedSession+".jsonl")
+			e.registerFile(outer, path, "inner")
+			e.registerFile(inner, path, "")
+			e.putSessionFile(discover.Encode(inner)+"/"+nestedSession+".jsonl", "")
+			line := func(id string) string {
+				return `{"type":"assistant","sessionId":"` + nestedSession + `","message":{"id":"` + id + `","role":"assistant"}}`
+			}
+			for _, id := range []string{"m-0", "m-1", "m-2"} {
+				appendLine(t, path, line(id))
+				e.machine().ReadSessionFiles(t.Context(), outer, discardIO())
+			}
+			e.machine().ReadSessionFiles(t.Context(), inner, discardIO())
+			further := e.registeredFiles(outer)[0]
+			e.sentSegments()
+
+			settle.run(e)
+
+			if got := e.registeredPaths(outer); len(got) != 0 {
+				t.Errorf("outer registry = %q, want nothing", got)
+			}
+			files := e.registeredFiles(inner)
+			if len(files) != 1 || files[0].NextSegment != further.NextSegment || files[0].Offset != further.Offset {
+				t.Fatalf("inner registry = %+v, want one entry on from %+v", files, further)
+			}
+			appendLine(t, path, line("m-3"))
+			e.machine().ReadSessionFiles(t.Context(), inner, discardIO())
+			if got := e.sentSegments(); !slices.Equal(got[nestedSession+"/main"], []int{further.NextSegment}) || len(got) != 1 {
+				t.Errorf("segments sent after = %v, want only index %d", got, further.NextSegment)
+			}
+		})
 	}
 }

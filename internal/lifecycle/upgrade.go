@@ -246,29 +246,52 @@ func (m *Machine) VerifyUpgrade(ctx context.Context) error {
 
 // settleRegistries migrates the registry of every enabled project
 // whose registry is in the layout before this build's, and then prunes
-// it of the entries whose session file is gone. It is for a command
-// the user waits for, which no one stops: a migration writes every
-// entry and takes as long as that takes. Neither step fails the
-// caller: a migration left undone is done by the next reader of the
-// project, and a registry left unpruned costs only time.
+// it of the entries whose session file is gone. Last, each session
+// file with an entry in two projects keeps only its entry in the
+// nearer one (giveWay). It is for a command the user waits for, which
+// no one stops: a migration writes every entry and takes as long as
+// that takes. No step fails the caller: a migration left undone is done
+// by the next reader of the project, and a registry left unpruned costs
+// only time.
 func (m *Machine) settleRegistries() {
-	for _, g := range m.enabledGrants() {
+	grants := m.enabledGrants()
+	for _, g := range grants {
 		_ = m.registry.Migrate(g.ProjectIDHash, m.deps.Now(), follow.ProcessAlive)
 		_, _ = m.registry.Prune(g.ProjectIDHash, m.deps.Now(), follow.ProcessAlive)
 	}
+	m.giveWay(grants)
 }
 
 // settleRegistriesApart prunes the registry of every enabled project,
 // and leaves each project whose registry waits for its migration to
-// the one-shot reader. It is for the finish of an upgrade, which the
-// build that installed this one stops after a time of its own
-// choosing: a migration stopped there would hold the project against
-// every reader until its lock grew old, so none is run here. Nothing
-// fails the caller, as in settleRegistries.
+// the one-shot reader. Last, each session file with an entry in two
+// projects keeps only its entry in the nearer one (giveWay). It is for
+// the finish of an upgrade, which the build that installed this one
+// stops after a time of its own choosing: a migration stopped there
+// would hold the project against every reader until its lock grew old,
+// so none is run here. Nothing fails the caller, as in
+// settleRegistries.
 func (m *Machine) settleRegistriesApart(ctx context.Context) {
-	for _, g := range m.enabledGrants() {
+	grants := m.enabledGrants()
+	for _, g := range grants {
 		_, err := m.registry.Prune(g.ProjectIDHash, m.deps.Now(), follow.ProcessAlive)
 		m.leaveMigrationToReader(ctx, g.RootPath, err)
+	}
+	m.giveWay(grants)
+}
+
+// giveWay removes the entry of every enabled project whose session file
+// has an entry in an enabled project below it too. The entry that
+// stays goes on from the further of the two cursors. A registry not
+// migrated yet takes no part, and a pair a reader holds is left to the
+// next time.
+func (m *Machine) giveWay(grants []routing.Grant) {
+	for _, g := range grants {
+		var nearer []string
+		for _, n := range below(g.RootPath, grants) {
+			nearer = append(nearer, n.ProjectIDHash)
+		}
+		_, _ = m.registry.GiveWay(g.ProjectIDHash, nearer)
 	}
 }
 

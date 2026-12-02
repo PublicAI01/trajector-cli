@@ -31,6 +31,15 @@ type entryFile struct {
 // names an entry can need.
 func (e entryFile) readable() bool { return len(e.Needs) == 0 }
 
+// nextUnused is the first segment index e has not given out: past its
+// bound too, whose segment the store may hold already.
+func (e entryFile) nextUnused() int {
+	if e.Bound == nil {
+		return e.NextSegment
+	}
+	return max(e.NextSegment, e.Bound.Segment+1)
+}
+
 // standingBound is the bound e holds while it still stands for the
 // cursor e holds.
 func (e entryFile) standingBound() (b segmentBound, ok bool) {

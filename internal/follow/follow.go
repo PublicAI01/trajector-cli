@@ -464,12 +464,18 @@ func (r *Registry) leave(projectIDHash string, held []*heldEntry, keepCursors bo
 		removed++
 		sessions[SessionOf(h.path)] = h.path
 	}
+	return removed, r.dropMarksOfLeft(projectIDHash, sessions)
+}
+
+// dropMarksOfLeft drops the heat and the told mark of each of sessions
+// that has no entry left in projectIDHash's registry.
+func (r *Registry) dropMarksOfLeft(projectIDHash string, sessions map[string]string) error {
 	if len(sessions) == 0 {
-		return removed, nil
+		return nil
 	}
 	_, rest, _, err := r.listAll(projectIDHash)
 	if err != nil {
-		return removed, err
+		return err
 	}
 	for _, e := range rest {
 		delete(sessions, SessionOf(e.Path))
@@ -478,7 +484,7 @@ func (r *Registry) leave(projectIDHash string, held []*heldEntry, keepCursors bo
 	for _, path := range sessions {
 		errs = append(errs, r.dropSessionMarks(projectIDHash, path))
 	}
-	return removed, errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
 // dropEntry removes the entry file of path. An entry removed already is

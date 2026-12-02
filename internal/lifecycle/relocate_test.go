@@ -14,7 +14,6 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/harness/fakeplatform"
 	"github.com/PublicAI01/trajector-cli/internal/harness/proxytest"
 	"github.com/PublicAI01/trajector-cli/internal/lifecycle"
-	"github.com/PublicAI01/trajector-cli/internal/spool"
 )
 
 const relocatedSession = "5a9e1c0d-7b2f-4e61-9d3a-0c8b4f2e6a71"
@@ -124,20 +123,13 @@ func (r *relocation) readIn(project string) {
 func (r *relocation) collect() {
 	r.t.Helper()
 	var indexes []string
-	for _, rec := range r.e.sandbox.Records() {
+	for _, rec := range r.e.takeRecords() {
 		if rec.Kind != "segment" {
 			continue
 		}
 		seg := parseSentSegment(r.t, rec.Raw)
 		r.sent = append(r.sent, seg)
 		indexes = append(indexes, fmt.Sprintf("%s#%d%v", cmpOrMain(seg.File), seg.Index, seg.IDs))
-	}
-	sp, err := spool.Open(r.e.layout().SpoolDir(), 0)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if _, err := sp.DeleteRecordsWhere(func(spool.Record) bool { return true }); err != nil {
-		r.t.Fatal(err)
 	}
 	slices.Sort(indexes)
 	r.note(fmt.Sprintf("read sent %v held %d", indexes, len(r.e.sandbox.HeldRecords())))

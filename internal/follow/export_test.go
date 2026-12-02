@@ -81,6 +81,15 @@ func AfterMigrationSteps(t testing.TB, at func(step int)) {
 	t.Cleanup(func() { afterMigrationStep = was })
 }
 
+// BeforeHandingOver has every GiveWay in this test binary call at with
+// the path of each entry it is about to hand over, until t ends.
+func BeforeHandingOver(t testing.TB, at func(path string)) {
+	t.Helper()
+	was := beforeHandingOver
+	beforeHandingOver = at
+	t.Cleanup(func() { beforeHandingOver = was })
+}
+
 // PlaceNew puts data at target as a new entry file is put there.
 func PlaceNew(target string, data []byte) error { return placeNew(target, data, true) }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/envelope"
 	"github.com/PublicAI01/trajector-cli/internal/harness/proxytest"
 	"github.com/PublicAI01/trajector-cli/internal/lifecycle"
+	"github.com/PublicAI01/trajector-cli/internal/spool"
 )
 
 func TestMain(m *testing.M) { os.Exit(proxytest.Main(m)) }
@@ -368,6 +369,26 @@ func (e *env) registerFile(root, path, subpath string) {
 func (e *env) registeredFiles(root string) []proxytest.RegisteredFile {
 	e.t.Helper()
 	return e.sandbox.RegisteredFiles(proxytest.ProjectIDHash(root))
+}
+
+// takeRecords lists the records in this device's spool and removes
+// those it listed, as an upload the service took does. A record
+// stored meanwhile stays for the next call.
+func (e *env) takeRecords() []proxytest.Record {
+	e.t.Helper()
+	records := e.sandbox.Records()
+	listed := make(map[string]bool, len(records))
+	for _, r := range records {
+		listed[r.ID] = true
+	}
+	sp, err := spool.Open(e.layout().SpoolDir(), 0)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := sp.DeleteRecordsWhere(func(r spool.Record) bool { return listed[r.ID] }); err != nil {
+		e.t.Fatal(err)
+	}
+	return records
 }
 
 // storedRecords lists the segments and snapshots in this device's spool.
