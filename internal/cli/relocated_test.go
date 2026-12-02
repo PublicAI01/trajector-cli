@@ -17,7 +17,7 @@ func TestHookRead_StoresOnlyWhatASessionWroteInsideTheProject(t *testing.T) {
 	}
 	root := e.ProjectRoot()
 	appendLines(t, path,
-		`{"type":"user","message":{"role":"user","content":"inside-one"}}`,
+		`{"type":"user","cwd":"`+root+`","message":{"role":"user","content":"inside-one"}}`,
 		`{"type":"relocated","relocatedCwd":"/elsewhere/away-one"}`,
 		`{"type":"user","message":{"role":"user","content":"outside-one"}}`,
 		`{"type":"relocated","relocatedCwd":"`+root+`"}`,

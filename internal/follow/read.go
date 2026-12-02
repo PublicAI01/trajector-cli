@@ -188,11 +188,10 @@ func readLines(res ReadResult, st Stat, capture envelope.Capture, opts ReadOptio
 	// cursor says the session is outside: only a relocated line into
 	// consent brings it back, whatever a rewrite left in the file. Any
 	// other pass that starts at byte 0 cannot tell until the first
-	// relocated line. When it moves the session out, what precedes it
-	// was written inside and stays. When it moves the session into
-	// consent, the line does not say where from, and the lines before
-	// it answer: they stay when they state a working directory and
-	// every one they state is covered, and are let go otherwise.
+	// relocated line, and that line does not say where the session came
+	// from, whether it moves the session in or out. The lines before it
+	// answer: they stay when they state a working directory and every
+	// one they state is covered, and are let go otherwise.
 	outside := f.Outside
 	settled := start > 0 || f.Outside
 	before := origin{authorized: authorized}
@@ -244,12 +243,12 @@ func readLines(res ReadResult, st Stat, capture envelope.Capture, opts ReadOptio
 			// never kept: moving out, it names where the session went.
 			into := authorized(fields.RelocatedCwd)
 			switch {
-			case !into:
-				settled, outside = true, true
-				continue
 			case !settled && !before.inside():
 				letGo()
-				settled = true
+				settled, outside = true, !into
+				continue
+			case !into:
+				settled, outside = true, true
 				continue
 			case !settled:
 				settled = true
@@ -267,15 +266,15 @@ func readLines(res ReadResult, st Stat, capture envelope.Capture, opts ReadOptio
 		if kept.Len() > 0 && kept.Len()+len(line) > maxSegmentBytes {
 			if !settled {
 				// Nothing kept so far may be sent before it is known
-				// whether a move into consent follows it, and where
-				// the session was until then.
-				end, into, err := relocationAhead(lines, offset, &before)
+				// whether a relocated line follows it, and where the
+				// session was until then.
+				end, moved, into, err := relocationAhead(lines, offset, &before)
 				if err != nil {
 					return ReadResult{}, err
 				}
-				if into && !before.inside() {
+				if moved && !before.inside() {
 					letGo()
-					settled = true
+					settled, outside = true, !into
 					offset = end
 					continue
 				}
@@ -351,20 +350,19 @@ func (o *origin) inside() bool { return o.stated && !o.elsewhere }
 
 // relocationAhead reads on from offset to the first relocated line
 // within what was observed, and shows before every working directory
-// the lines on the way state. into reports that the line moves the
-// session into a directory consent covers, and end is the offset just
-// past it. A pass that meets no relocated line, or one that moves the
-// session out, reports into as false: what precedes it was written
-// inside.
-func relocationAhead(lines *lineScanner, offset int64, before *origin) (end int64, into bool, err error) {
+// the lines on the way state. moved reports that there is such a line,
+// into that it moves the session into a directory consent covers, and
+// end is the offset just past it. A pass that meets no relocated line
+// reports moved as false: nothing says the session was ever elsewhere.
+func relocationAhead(lines *lineScanner, offset int64, before *origin) (end int64, moved, into bool, err error) {
 	for {
 		line, n, err := lines.next()
 		if err != nil || n == 0 {
-			return 0, false, err
+			return 0, false, false, err
 		}
 		offset += int64(n)
 		if cwd, ok := relocatedCwd(line); ok {
-			return offset, before.authorized(cwd), nil
+			return offset, true, before.authorized(cwd), nil
 		}
 		before.see(statedCwd(line))
 	}

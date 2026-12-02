@@ -198,6 +198,47 @@ func TestRead_LinesWrittenInsideBeforeAMoveInsideAreSentPastTheBound(t *testing.
 	wantCursor(t, next.File, int64(len(first+second+move+userLine(2))), 2, "msg_in1", "msg_in2")
 }
 
+func TestRead_LinesBeforeAMoveOutOfConsentStayUnsentPastTheBound(t *testing.T) {
+	path := mainPath(t)
+	elsewhere := writtenIn("/elsewhere", sizedLine("msg_out1", 5<<20)+sizedLine("msg_out2", 5<<20))
+	third := relocatedLine("/elsewhere/third") + writtenIn("/elsewhere/third", userLine(1))
+	back := relocatedLine(root)
+	after := userLine(2) + assistantLine("msg_in", 0, "i")
+	writeFile(t, path, elsewhere+third+back+after)
+
+	res := read(t, follow.File{Path: path})
+
+	wantSegment(t, res, userLine(2), assistantLine("msg_in", 0, "i"))
+	if res.More {
+		t.Error("More = true, want the file read to its end")
+	}
+	if res.File.Outside {
+		t.Error("Outside = true, want the session inside after it came into the project")
+	}
+	wantCursor(t, res.File, int64(len(elsewhere+third+back+after)), 1, "msg_in")
+}
+
+func TestRead_LinesWrittenInsideBeforeAMoveOutAreSentPastTheBound(t *testing.T) {
+	path := mainPath(t)
+	first, second := sizedLine("msg_in1", 5<<20), sizedLine("msg_in2", 5<<20)
+	away := relocatedLine("/elsewhere") + writtenIn("/elsewhere", userLine(2))
+	writeFile(t, path, first+second+away)
+
+	res := read(t, follow.File{Path: path})
+
+	wantSegment(t, res, first)
+	if !res.More {
+		t.Fatal("More = false, want the lines past the bound left for the next read")
+	}
+	wantCursor(t, res.File, int64(len(first)), 1, "msg_in1")
+	next := read(t, res.File)
+	wantSegment(t, next, second)
+	if !next.File.Outside {
+		t.Error("Outside = false, want the session outside after the move")
+	}
+	wantCursor(t, next.File, int64(len(first+second+away)), 2, "msg_in1", "msg_in2")
+}
+
 func TestReader_SendsNoLineWrittenOutsideConsentAcrossSegments(t *testing.T) {
 	a := newAdvancing(t)
 	path := mainPath(t)

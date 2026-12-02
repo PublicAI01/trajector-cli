@@ -893,6 +893,60 @@ func TestRead_AFirstReadLetsGoWhatPrecedesAMoveIntoTheProject(t *testing.T) {
 	}
 }
 
+func TestRead_AFirstReadKeepsWhatASessionWroteInsideBeforeItMovesOut(t *testing.T) {
+	tests := []struct {
+		name string
+		from string
+	}{
+		{name: "written at the root", from: root},
+		{name: "written below the root", from: filepath.Join(root, "apps", "api")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := mainPath(t)
+			opening := queuedLine() + writtenIn(tt.from, userLine(1)+assistantLine("msg_in", 0, "i")) + lastPromptLine()
+			away := relocatedLine("/elsewhere") + writtenIn("/elsewhere", userLine(2))
+			writeFile(t, path, opening+away)
+
+			res := read(t, follow.File{Path: path})
+
+			if !res.File.Outside {
+				t.Error("Outside = false, want the session outside after the move")
+			}
+			wantLines(t, res, queuedLine(), writtenIn(tt.from, userLine(1)), writtenIn(tt.from, assistantLine("msg_in", 0, "i")), lastPromptLine())
+			wantCursor(t, res.File, int64(len(opening+away)), 1, "msg_in")
+		})
+	}
+}
+
+func TestRead_AFirstReadLetsGoWhatPrecedesAMoveOutWhenTheSessionWasNotInside(t *testing.T) {
+	tests := []struct {
+		name   string
+		before string
+	}{
+		{name: "every line before it was written elsewhere", before: queuedLine() + writtenIn("/elsewhere", userLine(1)+assistantLine("msg_x", 0, "x")) + lastPromptLine()},
+		{name: "one line before it was written elsewhere", before: userLine(1) + writtenIn("/elsewhere", userLine(3)) + userLine(4)},
+		{name: "no line before it states where it was written", before: queuedLine() + lastPromptLine()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := mainPath(t)
+			third := relocatedLine("/elsewhere/third") + writtenIn("/elsewhere/third", userLine(5))
+			back := relocatedLine(root)
+			after := userLine(6) + assistantLine("msg_in", 0, "i")
+			writeFile(t, path, tt.before+third+back+after)
+
+			res := read(t, follow.File{Path: path})
+
+			if res.File.Outside {
+				t.Error("Outside = true, want the session inside after it came into the project")
+			}
+			wantLines(t, res, userLine(6), assistantLine("msg_in", 0, "i"))
+			wantCursor(t, res.File, int64(len(tt.before+third+back+after)), 1, "msg_in")
+		})
+	}
+}
+
 func TestReader_AnAgentFileReadBeforeItsMainFileFollowsWhereTheSessionWas(t *testing.T) {
 	tests := []struct {
 		name   string
