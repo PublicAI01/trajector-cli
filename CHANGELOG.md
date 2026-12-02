@@ -13,10 +13,12 @@ All notable changes to trajector are documented here. The format follows
   moves to another enabled project, and after its project is disabled
   and enabled again are recorded; before, they were not. trajector now
   keeps on this device how far it read each session file after it
-  stops following it, and goes on from there. Lines that a session
-  wrote in one project and that were not yet read when it moved to
-  another are not recorded, and records not yet uploaded when a project
-  is disabled are still deleted and not read again.
+  stops following it, and goes on from there. A project that a session
+  moved into starts at the end of the file as it is when that project
+  starts to follow it: lines that the session wrote before that, and
+  that the project it left had not read, are not recorded. Records not
+  yet uploaded when a project is disabled are still deleted and not
+  read again.
 
 ## [0.8.0] - 2026-11-24
 

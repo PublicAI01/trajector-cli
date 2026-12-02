@@ -48,7 +48,7 @@ func TestTakeOver_AnEntryAnotherPlacedFirstLeavesTheMovedEntryAndItsCursorAsThey
 	before := readOneLine(t, a, path)
 	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
 	moveFile(t, path, moved)
-	follow.BeforeTakenUpPlaces(t, func(target string) {
+	follow.BeforeTakingUp(t, func(target string) {
 		if err := follow.PlaceNew(target, fmt.Appendf(nil, `{"path":%q,"inode":0,"size":0,"offset":0,"next_segment":0,"message_ids":[]}`, moved)); err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,7 @@ func TestKeptCursor_StaysWhenAnotherPlacesTheEntryFirst(t *testing.T) {
 	moveFile(t, path, moved)
 	a.reader.Advance(path)
 	moveFile(t, moved, path)
-	follow.BeforeTakenUpPlaces(t, func(target string) {
+	follow.BeforeTakingUp(t, func(target string) {
 		if err := follow.PlaceNew(target, fmt.Appendf(nil, `{"path":%q,"inode":0,"size":0,"offset":0,"next_segment":0,"message_ids":[]}`, path)); err != nil {
 			t.Fatal(err)
 		}
@@ -82,30 +82,102 @@ func TestKeptCursor_StaysWhenAnotherPlacesTheEntryFirst(t *testing.T) {
 	}
 }
 
-func TestTakeOver_AnotherProjectGoesOnFromTheEntryWhoseFileMovedIntoItAndBack(t *testing.T) {
+func TestTakeOver_AFileMovedIntoAnotherProjectAndBackSendsNoLineAgain(t *testing.T) {
 	a := newAdvancing(t)
 	path := mainPath(t)
-	readOneLine(t, a, path)
-	other := a.reader
-	other.ProjectIDHash = otherProject
+	writeFile(t, path, userLine(1)+assistantLine("m1", 0, "one"))
+	a.register(path, "")
+	a.answer = follow.Stored
+	a.reader.Advance(path)
 	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
 	moveFile(t, path, moved)
-	second := assistantLine("m2", 0, "two")
-	appendFile(t, moved, second)
 
 	mustRegister(t, a.registry, otherProject, moved)
-	other.Advance(moved)
+	second := writtenIn(otherRoot, userLine(2)+assistantLine("m2", 0, "two"))
+	appendFile(t, moved, second)
+	a.otherReader().Advance(moved)
 	moveFile(t, moved, path)
-	third := assistantLine("m3", 0, "three")
-	appendFile(t, path, third)
 	a.register(path, "")
+	third := userLine(3) + assistantLine("m3", 0, "three")
+	appendFile(t, path, third)
 	a.reader.Advance(path)
 
-	if indexes, lines := a.handedSince(1); !slices.Equal(indexes, []int{1, 2}) || !slices.Equal(lines, []string{second, third}) {
+	want := slices.Concat(strings.SplitAfter(second, "\n")[:2], strings.SplitAfter(third, "\n")[:2])
+	if indexes, lines := a.handedSince(1); !slices.Equal(indexes, []int{1, 2}) || !slices.Equal(lines, want) {
 		t.Errorf("handed after the moves: indexes %v lines %q, want each new line once under the next index", indexes, lines)
 	}
 	if files, err := a.registry.Files(otherProject); err != nil || len(files) != 0 {
 		t.Errorf("Files(other project) = %+v, %v, want its entry gone with the file", files, err)
+	}
+}
+
+func TestTakeOver_AnotherProjectSendsWhatFollowsAMoveIntoItThatTheProjectLeftHadReadAsAMoveOut(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	appendFile(t, path, relocatedLine(otherRoot))
+	a.reader.Advance(path)
+	if f := a.entry(path); !f.Outside {
+		t.Fatalf("entry after the move out = %+v, want it outside", f)
+	}
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+
+	mustRegister(t, a.registry, otherProject, moved)
+	second := writtenIn(otherRoot, assistantLine("m2", 0, "two"))
+	appendFile(t, moved, second)
+	n := len(a.handed)
+	a.otherReader().Advance(moved)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed in the other project: indexes %v lines %q, want only the line written there under index %d", indexes, lines, before.NextSegment)
+	}
+}
+
+func TestTakeOver_AnotherProjectSendsNoEarlierLineOfASessionThatCameThroughAThirdPlace(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	third := filepath.Join(filepath.Dir(otherRoot), "elsewhere")
+	appendFile(t, path, assistantLine("m2", 0, "unread")+relocatedLine(third)+
+		writtenIn(third, assistantLine("m3", 0, "elsewhere"))+relocatedLine(otherRoot))
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+
+	mustRegister(t, a.registry, otherProject, moved)
+	fourth := writtenIn(otherRoot, assistantLine("m4", 0, "four"))
+	appendFile(t, moved, fourth)
+	n := len(a.handed)
+	a.otherReader().Advance(moved)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{fourth}) {
+		t.Errorf("handed in the other project: indexes %v lines %q, want only the line written after it took the file over, under index %d", indexes, lines, before.NextSegment)
+	}
+}
+
+func TestTakeOver_AnotherProjectReadsAnAgentLineWrittenAfterItTookTheSessionOverBeforeItReadsTheMainFile(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	agent := agentPath(path, "subagents")
+	readOneLine(t, a, path)
+	writeFile(t, agent, userLine(1))
+	a.register(agent, "")
+	a.reader.Advance(agent)
+	appendFile(t, path, relocatedLine(filepath.Join(filepath.Dir(otherRoot), "elsewhere"))+relocatedLine(otherRoot))
+	dir := t.TempDir()
+	moved, movedAgent := filepath.Join(dir, sessionID+".jsonl"), agentPath(filepath.Join(dir, sessionID+".jsonl"), "subagents")
+	moveFile(t, path, moved)
+	moveFile(t, strings.TrimSuffix(path, ".jsonl"), strings.TrimSuffix(moved, ".jsonl"))
+
+	mustRegister(t, a.registry, otherProject, moved, movedAgent)
+	appendFile(t, moved, writtenIn(otherRoot, assistantLine("m2", 0, "two")))
+	second := writtenIn(otherRoot, assistantLine("a2", 0, "two"))
+	appendFile(t, movedAgent, second)
+	n := len(a.handed)
+	a.otherReader().Advance(movedAgent)
+
+	if _, lines := a.handedSince(n); !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed for the agent file: lines %q, want the line written after the other project took it over", lines)
 	}
 }
 
@@ -135,22 +207,17 @@ func TestTakeOver_ANewPathWhoseMovedEntryIsHeldIsRegisteredOnlyOnceItCanBeTakenO
 	}
 }
 
-func TestTakeOver_AnEntryWhoseFileCameBackToItsPathWhileItWasHeldIsNotTakenOver(t *testing.T) {
+func TestTakeOver_AnEntryWhoseFileCameBackToItsPathBeforeItWasLockedIsNotTakenOver(t *testing.T) {
 	a := newAdvancing(t)
 	path := mainPath(t)
 	before := readOneLine(t, a, path)
 	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
 	moveFile(t, path, moved)
-	release := follow.HoldEntry(t, a.registry, project, path)
-	follow.SetEntryLockWait(t, 5*time.Second)
-	registered := make(chan error)
-	go func() { registered <- a.registry.RegisterAll(project, []string{moved}, "") }()
-	time.Sleep(200 * time.Millisecond)
-	writeFile(t, path, assistantLine("m1", 0, "one"))
-	release()
-	if err := <-registered; err != nil {
-		t.Fatal(err)
-	}
+	follow.BeforeTakingUp(t, func(string) {
+		writeFile(t, path, assistantLine("m1", 0, "one"))
+	})
+
+	a.register(moved, "")
 
 	if f := a.entry(path); !sameFile(f, before) {
 		t.Errorf("entry of the file back at its path = %+v, want it as it was: %+v", f, before)

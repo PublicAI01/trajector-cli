@@ -58,6 +58,14 @@
 // it starts from that cursor, and that entry leaves without keeping
 // one. Such an entry wins over a kept cursor.
 //
+// A kept cursor also carries "kept_from", the project id hash of the
+// entry it was kept from; no entry carries that key. An entry of the
+// same project goes on from the cursor it takes up. An entry of another
+// project, whether it takes over an entry or takes up a kept cursor,
+// keeps the segment index and the message ids consumed, and starts at
+// the end of the file as it is then, after its last complete line:
+// nothing the session wrote before is read for that project.
+//
 // A pending registration is {"path":…,"subpath":…}: a file a hook
 // registered while the project's registry waited for its migration. It
 // is placed whole and never replaced, as an entry is, and the migration
@@ -394,7 +402,7 @@ func (r *Registry) Unregister(projectIDHash string) error {
 		return err
 	}
 	r.dropEarlierFiles(projectIDHash)
-	_ = r.keepCursors(r.everyCursor(projectIDHash))
+	_ = r.keepCursors(projectIDHash, r.everyCursor(projectIDHash))
 	if err := os.RemoveAll(r.projectDir(projectIDHash)); err != nil {
 		return err
 	}
@@ -433,7 +441,7 @@ func (r *Registry) leave(projectIDHash string, held []*heldEntry, keepCursors bo
 		}
 	}
 	if keepCursors {
-		if err := r.keepCursors(cursors); err != nil {
+		if err := r.keepCursors(projectIDHash, cursors); err != nil {
 			return 0, err
 		}
 	}
@@ -549,7 +557,7 @@ func (r *Registry) updateProject(projectIDHash string, create bool, change func(
 			return nil, ErrNotRegistered
 		}
 		if old == nil {
-			_ = r.keepCursors(r.everyCursor(projectIDHash))
+			_ = r.keepCursors(projectIDHash, r.everyCursor(projectIDHash))
 			if err := os.RemoveAll(r.projectDir(projectIDHash)); err != nil {
 				return nil, err
 			}

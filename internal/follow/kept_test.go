@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +51,21 @@ func readOneLine(t *testing.T, a *advancing, path string) follow.File {
 	return a.entry(path)
 }
 
+// otherRoot is the root of otherProject.
+var otherRoot = func() string {
+	abs, err := filepath.Abs(filepath.FromSlash("/q"))
+	if err != nil {
+		panic(err)
+	}
+	return abs
+}()
+
+func (a *advancing) otherReader() follow.Reader {
+	other := a.reader
+	other.ProjectIDHash, other.Options = otherProject, follow.ReadOptions{Root: otherRoot}
+	return other
+}
+
 func TestKeptCursor_AnEntryTheReaderDropsIsTakenUpWhenItsFileComesBack(t *testing.T) {
 	a := newAdvancing(t)
 	path := mainPath(t)
@@ -83,9 +99,12 @@ func TestKeptCursor_AnEntryTheReaderDropsIsTakenUpWhenItsFileComesBack(t *testin
 	if _, err := os.Stat(keptFileOf(a.dir, sessionID, "")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("kept cursor after it was taken up: stat = %v, want it gone", err)
 	}
+	if from := keysOf(t, entryFileOf(a.dir, path))["kept_from"]; from != nil {
+		t.Errorf("entry kept_from = %s, want no such member in an entry", from)
+	}
 }
 
-func TestKeptCursor_AnEntryPrunedFromOneProjectIsTakenUpByAnotherAtANewPath(t *testing.T) {
+func TestKeptCursor_AnEntryPrunedFromOneProjectIsTakenUpByAnotherAtTheEndOfTheFile(t *testing.T) {
 	a := newAdvancing(t)
 	path := mainPath(t)
 	before := readOneLine(t, a, path)
@@ -97,17 +116,200 @@ func TestKeptCursor_AnEntryPrunedFromOneProjectIsTakenUpByAnotherAtANewPath(t *t
 	if removed := prune(t, a.registry); removed != 1 {
 		t.Fatalf("Prune() removed %d entries, want 1", removed)
 	}
+	appendFile(t, moved, assistantLine("m2", 0, "written before the other project followed it"))
 
-	second := assistantLine("m2", 0, "two")
-	appendFile(t, moved, second)
 	mustRegister(t, a.registry, otherProject, moved)
-	other := a.reader
-	other.ProjectIDHash = otherProject
+	third := writtenIn(otherRoot, assistantLine("m3", 0, "three"))
+	appendFile(t, moved, third)
 	n := len(a.handed)
-	other.Advance(moved)
+	a.otherReader().Advance(moved)
 
-	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{second}) {
-		t.Errorf("handed in the other project: indexes %v lines %q, want only the new line under index %d", indexes, lines, before.NextSegment)
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{third}) {
+		t.Errorf("handed in the other project: indexes %v lines %q, want only the line written after it took the file up, under index %d", indexes, lines, before.NextSegment)
+	}
+}
+
+func TestKeptCursor_AnotherProjectSendsNoLineWrittenBeforeTheSessionMovedIntoIt(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, path, assistantLine("m2", 0, "written while no project followed it"))
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	appendFile(t, moved, relocatedLine(otherRoot))
+
+	mustRegister(t, a.registry, otherProject, moved)
+	third := writtenIn(otherRoot, assistantLine("m3", 0, "three"))
+	appendFile(t, moved, third)
+	n := len(a.handed)
+	a.otherReader().Advance(moved)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{third}) {
+		t.Errorf("handed in the other project: indexes %v lines %q, want only the line written there under index %d", indexes, lines, before.NextSegment)
+	}
+}
+
+func TestKeptCursor_AnotherProjectStartsAfterTheLastCompleteLine(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+	third := writtenIn(otherRoot, assistantLine("m3", 0, "three"))
+	appendFile(t, path, assistantLine("m2", 0, "two")+third[:10])
+
+	mustRegister(t, a.registry, otherProject, path)
+	appendFile(t, path, third[10:])
+	n := len(a.handed)
+	a.otherReader().Advance(path)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{third}) {
+		t.Errorf("handed in the other project: indexes %v lines %q, want the line it found half written, whole, under index %d", indexes, lines, before.NextSegment)
+	}
+}
+
+func TestKeptCursor_TheProjectThatKeptItGoesOnFromItAndSendsNoLineAgain(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	writeFile(t, path, userLine(1))
+	a.register(path, "")
+	a.answer = follow.Stored
+	a.reader.Advance(path)
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+	second := assistantLine("m2", 0, "two")
+	appendFile(t, path, second)
+
+	a.register(path, "")
+	n := len(a.handed)
+	a.reader.Advance(path)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{1}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed after the project took its cursor up: indexes %v lines %q, want only the new line under index 1", indexes, lines)
+	}
+}
+
+func TestKeptCursor_AnotherProjectStartsAnAgentFileAtItsEnd(t *testing.T) {
+	a := newAdvancing(t)
+	agent := agentPath(mainPath(t), "subagents")
+	writeFile(t, agent, userLine(1))
+	a.register(agent, "")
+	a.answer = follow.Stored
+	a.reader.Advance(agent)
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, agent, assistantLine("m2", 0, "written while no project followed it"))
+
+	mustRegister(t, a.registry, otherProject, agent)
+	third := writtenIn(otherRoot, assistantLine("m3", 0, "three"))
+	appendFile(t, agent, third)
+	n := len(a.handed)
+	a.otherReader().Advance(agent)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{1}) || !slices.Equal(lines, []string{third}) {
+		t.Errorf("handed in the other project: indexes %v lines %q, want only the line written after it took the file up, under index 1", indexes, lines)
+	}
+}
+
+func TestKeptCursor_AnotherProjectSnapshotsAMetaFileOnlyOnceItChanges(t *testing.T) {
+	a := newAdvancing(t)
+	meta := strings.TrimSuffix(agentPath(mainPath(t), "subagents"), ".jsonl") + ".meta.json"
+	writeFile(t, meta, `{"agentId":"a1","v":1}`)
+	a.register(meta, "")
+	a.answer = follow.Stored
+	a.reader.Advance(meta)
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, meta, `{"agentId":"a1","v":2}`)
+
+	mustRegister(t, a.registry, otherProject, meta)
+	n := len(a.handed)
+	a.otherReader().Advance(meta)
+	writeFile(t, meta, `{"agentId":"a1","v":3}`)
+	a.otherReader().Advance(meta)
+
+	var contents []string
+	for _, res := range a.handed[n:] {
+		for _, snap := range res.Snapshots {
+			contents = append(contents, string(snap.Content))
+		}
+	}
+	if !slices.Equal(contents, []string{`{"agentId":"a1","v":3}`}) {
+		t.Errorf("snapshots in the other project = %q, want only the content written after it took the file up", contents)
+	}
+}
+
+func TestKeptCursor_AnotherProjectMakesNoEntryFromItForAFileThatIsNotThere(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	readOneLine(t, a, path)
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	mustRegister(t, a.registry, otherProject, path)
+
+	if files, err := a.registry.Files(otherProject); err != nil || len(files) != 0 {
+		t.Errorf("Files(other project) = %+v, %v, want no entry while the file is not there", files, err)
+	}
+	if _, err := os.Stat(keptFileOf(a.dir, sessionID, "")); err != nil {
+		t.Errorf("kept cursor: stat = %v, want it kept for when the file is there", err)
+	}
+}
+
+func TestKeptCursor_AnotherProjectTakesNoIndexTheStoreMayHoldAlready(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	writeFile(t, path, assistantLine("m1", 0, "one"))
+	a.register(path, "")
+	a.answer = follow.NotStored
+	a.reader.Advance(path)
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+
+	mustRegister(t, a.registry, otherProject, path)
+	second := writtenIn(otherRoot, assistantLine("m2", 0, "two"))
+	appendFile(t, path, second)
+	a.answer = follow.Stored
+	n := len(a.handed)
+	a.otherReader().Advance(path)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{1}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed in the other project: indexes %v lines %q, want only the line written there under index 1", indexes, lines)
+	}
+}
+
+func TestKeptCursor_IsNotReplacedByOneThatReadLessFar(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	readOneLine(t, a, path)
+	appendFile(t, path, assistantLine("m2", 0, "two"))
+	a.reader.Advance(path)
+	copied := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	writeFile(t, copied, assistantLine("m1", 0, "one"))
+	mustRegister(t, a.registry, otherProject, copied)
+	a.otherReader().Advance(copied)
+
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.registry.Unregister(otherProject); err != nil {
+		t.Fatal(err)
+	}
+
+	if next := string(keysOf(t, keptFileOf(a.dir, sessionID, ""))["next_segment"]); next != "2" {
+		t.Errorf("kept next_segment = %s, want 2, the furthest of the two entries", next)
 	}
 }
 
@@ -160,6 +362,9 @@ func TestKeptCursor_KeepsTheReadersStateAndNoneOfWhatNamesThePathOrWasCounted(t 
 		if keys[kept] == nil {
 			t.Errorf("kept cursor = %v, want %s kept", keys, kept)
 		}
+	}
+	if from := string(keys["kept_from"]); from != `"`+project+`"` {
+		t.Errorf("kept cursor kept_from = %s, want the project that kept it", from)
 	}
 	if signals, err := signalsOf(a.registry); err != nil || signals.AssistantLinesWithoutMessageID != 1 {
 		t.Errorf("project signals = %+v, %v, want the removed entry's counted once", signals, err)

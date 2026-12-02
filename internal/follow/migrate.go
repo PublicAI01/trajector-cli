@@ -528,7 +528,7 @@ func (r *Registry) carryOver(projectIDHash string, reg earlierRegistry, now time
 			e.Bound = &b
 		}
 		if e.readable() && warm.prunable(now, alive) {
-			if err := r.keepEarlierCursor(e); err != nil {
+			if err := r.keepEarlierCursor(projectIDHash, e); err != nil {
 				return err
 			}
 			continue
@@ -571,8 +571,8 @@ func (r *Registry) carryOver(projectIDHash string, reg earlierRegistry, now time
 
 // keepEarlierCursor replaces no cursor kept since: one kept by a reader
 // of this layout is newer than the copy. Step 6 does not flush it.
-func (r *Registry) keepEarlierCursor(e entryFile) error {
-	data, err := keptForm(e)
+func (r *Registry) keepEarlierCursor(projectIDHash string, e entryFile) error {
+	data, err := keptForm(projectIDHash, e)
 	if err != nil {
 		return err
 	}

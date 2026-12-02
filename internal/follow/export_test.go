@@ -54,14 +54,13 @@ func BeforePruneLocks(t testing.TB, at func(path string)) {
 	t.Cleanup(func() { beforePruneLock = was })
 }
 
-// BeforeTakenUpPlaces has every registration in this test binary that
-// takes up a cursor call at with the entry file it is about to place,
-// until t ends.
-func BeforeTakenUpPlaces(t testing.TB, at func(target string)) {
+// BeforeTakingUp has every registration in this test binary that takes
+// up a cursor call at with the entry file it makes, until t ends.
+func BeforeTakingUp(t testing.TB, at func(target string)) {
 	t.Helper()
-	was := beforeTakenUpPlace
-	beforeTakenUpPlace = at
-	t.Cleanup(func() { beforeTakenUpPlace = was })
+	was := beforeTakingUp
+	beforeTakingUp = at
+	t.Cleanup(func() { beforeTakingUp = was })
 }
 
 // BeforeCarries has every migration in this test binary call at with

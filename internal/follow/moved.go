@@ -61,30 +61,38 @@ func notAtItsPath(path string) bool {
 var errMovedEntryHeld = errors.New("follow: the entry to take over is held")
 
 // takeOver makes the entry e, at target, from the cursor of the entry
-// m names, and removes that one, under its lock. ok is false when that
-// entry is no longer one to take over; nothing is written then. The new entry is placed before the old one leaves, so a
-// process that dies in between leaves both: the old one's reader finds
-// its file gone and removes it, and the cursor it keeps is not taken up
-// while the new entry stands.
-func (r *Registry) takeOver(m movedEntry, target string, e entryFile) (ok bool, err error) {
-	held, ok := r.lockEntry(m.projectIDHash, m.path, entryLockWait)
-	if !ok {
+// m names, and removes that one, under its lock. decided is false when
+// that entry is no longer one to take over, and nothing is written:
+// the caller makes e from what else it has. When another project's
+// entry is taken over and the file at e's path cannot be observed, it
+// is decided and nothing is written; a later registration tries again.
+// The new entry is placed before the old one leaves, so a process that
+// dies in between leaves both: the old one's reader finds its file gone
+// and removes it, and the cursor it keeps is not taken up while the new
+// entry stands.
+func (r *Registry) takeOver(m movedEntry, projectIDHash, target string, e entryFile) (decided bool, err error) {
+	beforeTakingUp(target)
+	held, locked := r.lockEntry(m.projectIDHash, m.path, entryLockWait)
+	if !locked {
 		return true, errMovedEntryHeld
 	}
 	defer held.unlock()
-	old, ok, err := held.read()
-	if err != nil || !ok || !old.readable() || !notAtItsPath(old.Path) {
+	old, found, err := held.read()
+	if err != nil || !found || !old.readable() || !notAtItsPath(old.Path) {
 		return false, nil
 	}
-	if _, err := os.Lstat(target); err == nil {
-		return true, nil
+	taken := old
+	taken.Path, taken.Subpath, taken.Signals = e.Path, e.Subpath, nil
+	if m.projectIDHash != projectIDHash {
+		var atEnd bool
+		if taken, atEnd = taken.fromItsEnd(); !atEnd {
+			return true, nil
+		}
 	}
-	old.Path, old.Subpath, old.Signals = e.Path, e.Subpath, nil
-	data, err := encode(old)
+	data, err := encode(taken)
 	if err != nil {
 		return true, err
 	}
-	beforeTakenUpPlace(target)
 	if placed, err := placeNewly(target, data, true); err != nil || !placed {
 		return true, err
 	}
@@ -92,8 +100,9 @@ func (r *Registry) takeOver(m movedEntry, target string, e entryFile) (ok bool, 
 	return true, err
 }
 
-// beforeTakenUpPlace runs as an entry made from another's cursor, taken
-// over or kept, is about to be placed. It is a variable only so a test
-// can place one in between, as another process may: an entry placed
-// first stands, and the cursor it would take up is left as it is.
-var beforeTakenUpPlace = func(string) {}
+// beforeTakingUp runs as a registration is about to take up another's
+// cursor for target: before a takeover locks the entry it takes over,
+// and before an entry made from a kept cursor is placed. It is a
+// variable only so a test can change the registry in between, as
+// another process may.
+var beforeTakingUp = func(string) {}

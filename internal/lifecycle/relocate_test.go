@@ -319,14 +319,53 @@ func TestASessionMovedToAnotherEnabledProjectAndBackBeforeAReadKeepsEveryLineUnd
 	other, otherSessions := r.anotherEnabledProject()
 
 	r.move(r.home, otherSessions, other)
+	r.hook(otherSessions, other)
 	r.turn(otherSessions, other)
 	r.readIn(other)
 	r.turn(otherSessions, other)
 	r.readIn(other)
 	r.move(otherSessions, r.home, r.root)
+	r.hook(r.home, r.root)
 	r.turn(r.home, r.root)
 	r.read()
 
+	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+}
+
+// hook names the session from dir, as a hook that reports no new line
+// does when the session starts a turn.
+func (r *relocation) hook(dir, cwd string) {
+	r.t.Helper()
+	r.e.machine().SessionProgressed(r.t.Context(), cwd, lifecycle.HookInput{
+		SessionID:   relocatedSession,
+		SessionPath: r.mainIn(dir),
+		Cwd:         cwd,
+		HookEvent:   "UserPromptSubmit",
+	})
+	r.note(fmt.Sprintf("hook cwd=%s path=%s, no new line", r.label(cwd), r.label(r.mainIn(dir))))
+}
+
+func TestASessionMovedFromADisabledProjectIntoAnEnabledOneSendsNoLineWrittenBeforeTheMove(t *testing.T) {
+	r := newRelocation(t)
+	r.readThreeTurnsAtTheRoot()
+	other, otherSessions := r.anotherEnabledProject()
+	r.disable(false)
+	r.turn(r.home, r.root)
+	withdrawn := slices.Clone(r.written[len(r.written)-2:])
+
+	r.move(r.home, otherSessions, other)
+	r.hook(otherSessions, other)
+	r.turn(otherSessions, other)
+	r.readIn(other)
+	r.written = slices.DeleteFunc(r.written, func(id string) bool { return slices.Contains(withdrawn, id) })
+
+	for _, seg := range r.sent {
+		for _, id := range withdrawn {
+			if slices.Contains(seg.IDs, id) {
+				t.Errorf("%s#%d holds %s, written in the disabled project\ntimeline:\n%s", cmpOrMain(seg.File), seg.Index, id, r.timeline.String())
+			}
+		}
+	}
 	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
 }
 

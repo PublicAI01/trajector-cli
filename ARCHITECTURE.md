@@ -122,6 +122,9 @@ from its start, so its lines are never stored and sent a second time.
 When this device stops following a session file, it keeps how far it
 read the file and the message ids it consumed, without the file's
 path, so that it goes on from there when the file is followed again.
+When another project follows the file, as after the session moved
+there, it keeps the segment index and the message ids, and starts at
+the end of the file as it is then, after its last complete line.
 What it keeps is removed at the next upgrade or `trajector doctor`
 once it is 30 days old.
 

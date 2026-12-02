@@ -80,11 +80,16 @@ func (r *Registry) create(projectIDHash string, e entryFile, moved map[string]mo
 		return nil
 	}
 	if m, ok := moved[cursorName(e.Path)]; ok {
-		if took, err := r.takeOver(m, target, e); took || err != nil {
+		if decided, err := r.takeOver(m, projectIDHash, target, e); decided || err != nil {
 			return err
 		}
 	}
-	kept, ok := r.keptCursor(e.Path)
+	kept, from, ok := r.keptCursor(e.Path)
+	if ok && from != projectIDHash {
+		if kept, ok = kept.fromItsEnd(); !ok {
+			return nil
+		}
+	}
 	if ok {
 		kept.Subpath = e.Subpath
 		e = kept
@@ -96,7 +101,7 @@ func (r *Registry) create(projectIDHash string, e entryFile, moved map[string]mo
 	if !ok {
 		return placeNew(target, data, true)
 	}
-	beforeTakenUpPlace(target)
+	beforeTakingUp(target)
 	if placed, err := placeNewly(target, data, true); err != nil || !placed {
 		return err
 	}
