@@ -166,7 +166,7 @@ func TestTakeOver_AnEntryWhoseFileIsStillAtItsPathIsNotTakenOver(t *testing.T) {
 
 	mustRegister(t, a.registry, otherProject, copied)
 
-	if f, ok, err := a.registry.File(otherProject, copied); err != nil || !ok || !f.NeverRead() {
+	if f, ok, err := a.registry.File(otherProject, copied); err != nil || !ok || f.NextSegment != 0 || f.Offset != 0 {
 		t.Errorf("entry of the copy = %+v, %v, %v, want one from byte 0", f, ok, err)
 	}
 	if f := a.entry(path); !sameFile(f, before) {

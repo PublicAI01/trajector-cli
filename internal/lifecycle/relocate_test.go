@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PublicAI01/trajector-cli/internal/follow/discover"
 	"github.com/PublicAI01/trajector-cli/internal/harness/proxytest"
@@ -116,20 +117,22 @@ func (r *relocation) read() {
 func (r *relocation) readIn(project string) {
 	r.t.Helper()
 	r.e.machine().ReadSessionFiles(r.t.Context(), project, discardIO())
-	sp, err := spool.Open(r.e.layout().SpoolDir(), 0)
-	if err != nil {
-		r.t.Fatal(err)
-	}
+	r.collect()
+}
+
+func (r *relocation) collect() {
+	r.t.Helper()
 	var indexes []string
-	if err := sp.EachRecord(func(rec spool.Record) error {
+	for _, rec := range r.e.sandbox.Records() {
 		if rec.Kind != "segment" {
-			return nil
+			continue
 		}
 		seg := parseSentSegment(r.t, rec.Raw)
 		r.sent = append(r.sent, seg)
 		indexes = append(indexes, fmt.Sprintf("%s#%d%v", cmpOrMain(seg.File), seg.Index, seg.IDs))
-		return nil
-	}); err != nil {
+	}
+	sp, err := spool.Open(r.e.layout().SpoolDir(), 0)
+	if err != nil {
 		r.t.Fatal(err)
 	}
 	if _, err := sp.DeleteRecordsWhere(func(spool.Record) bool { return true }); err != nil {
@@ -229,6 +232,40 @@ func (r *relocation) readThreeTurnsAtTheRoot() {
 		r.turn(r.home, r.root)
 		r.read()
 	}
+}
+
+func (r *relocation) everyLineSent() bool {
+	sent := map[string]bool{}
+	for _, seg := range r.sent {
+		for _, id := range seg.IDs {
+			sent[id] = true
+		}
+	}
+	for _, id := range r.written {
+		if !sent[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestAProjectEnabledAgainAsksForWhatItsSessionsWroteWhileItWasDisabled(t *testing.T) {
+	r := newRelocation(t)
+	r.readThreeTurnsAtTheRoot()
+	if err := r.e.machine().Disable(t.Context(), r.e.project, false, r.e.io()); err != nil {
+		t.Fatal(err)
+	}
+	r.turn(r.home, r.root)
+
+	servedProxy(t, r.e)
+	if err := r.e.machine().Enable(t.Context(), r.e.project, lifecycle.EnableChoices{Shape: proxytest.WithoutProxy}, r.e.io()); err != nil {
+		t.Fatalf("enable: %v\nstdout: %s", err, r.e.stdout)
+	}
+
+	for deadline := time.Now().Add(10 * time.Second); !r.everyLineSent() && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		r.collect()
+	}
+	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
 }
 
 func TestASessionMovedIntoAWorktreeAndBackAfterAReadKeepsEveryLineUnderANewSegmentIndex(t *testing.T) {

@@ -482,17 +482,18 @@ func (m *Machine) registerEarlierSessions(st report.ProjectStatus, found discove
 	return registered, toRead, err
 }
 
-// unreadSessions marks every registered file nothing has read yet as
-// just reported, and returns the sessions to ask a reading of.
+// unreadSessions marks every registered file with something left to
+// read as just reported, and returns the sessions to ask a reading of.
 //
-// A file no reading has consumed is cold and named by no hook: the
-// resident process looks at the files of running sessions and at the
-// file a hook names, so nothing looks at this one again on its own.
+// Such a file is cold and named by no hook: one registered now, or one
+// whose session wrote while the project was disabled. The resident
+// process looks at the files of running sessions and at the file a
+// hook names, so nothing looks at this one again on its own.
 // Stamping the entry as the event puts it in reach of the next sweep,
 // which is the fallback under every ask made afterwards. The file
-// must still be on disk with something in it: an entry whose file is
-// gone or empty has nothing to read, so it asks for nothing and is
-// not made to look like a session that just reported. An entry this
+// must still be on disk with something past its cursor: an entry whose
+// file is gone, empty, or read to its end asks for nothing and is not
+// made to look like a session that just reported. An entry this
 // build does not read is none of these: the registry does not list it.
 //
 // A project enabled with its earlier session files left alone keeps
@@ -510,14 +511,11 @@ func (m *Machine) unreadSessions(st report.ProjectStatus) ([]string, error) {
 	now := m.deps.Now()
 	var sessions []string
 	for _, f := range registered.Files {
-		if !f.NeverRead() {
-			continue
-		}
 		if st.EarlierSkipped && earlierThanGrant(f.Path, st.GrantedAt) {
 			continue
 		}
 		on, err := follow.StatFile(f.Path)
-		if err != nil || !on.Exists || on.Size == 0 {
+		if err != nil || !on.Exists || !f.LeftToRead(on) {
 			continue
 		}
 		if err := m.registry.Warm(projectIDHash, f.Path, 0, now); err != nil {

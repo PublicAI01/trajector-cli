@@ -130,7 +130,7 @@ file and a directory beside it. Each file read has an entry of its
 own, which holds how far the file has been read; each session has a
 small file that says when it was last named: by a hook, by the proxy
 process when the session's file grew, or by `trajector enable` for a
-file not read yet. A read holds
+file with lines left to read. A read holds
 the lock of the one entry it reads and writes that entry and no other,
 twice for a segment it stores: where the segment ends, then the cursor
 past it. A read that finds nothing new writes nothing. A hook adds the

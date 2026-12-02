@@ -182,7 +182,7 @@ func TestReader_AFileRewrittenAfterTheCursorCouldNotBeWrittenIsStoredUnderTheNex
 	}
 }
 
-func TestRegistry_UnregisterLeavesNothingOfAReadWhoseCursorCouldNotBeWritten(t *testing.T) {
+func TestRegistry_UnregisterLeavesNothingOfAReadWhoseCursorCouldNotBeWrittenButTheKeptCursor(t *testing.T) {
 	registryDir := filepath.Join(t.TempDir(), "follow")
 	registry := follow.Open(registryDir)
 	path := mainPath(t)
@@ -199,7 +199,12 @@ func TestRegistry_UnregisterLeavesNothingOfAReadWhoseCursorCouldNotBeWritten(t *
 		t.Fatal(err)
 	}
 	for _, e := range left {
-		t.Errorf("%s is still in the registry directory, want nothing of an unregistered project", e.Name())
+		if e.Name() != "cursors" {
+			t.Errorf("%s is still in the registry directory, want nothing of an unregistered project but its kept cursors", e.Name())
+		}
+	}
+	if keys := keysOf(t, keptFileOf(registryDir, sessionID, "")); keys["path"] != nil || keys["bound"] == nil {
+		t.Errorf("kept cursor = %v, want the bound of the read kept and no path", keys)
 	}
 }
 

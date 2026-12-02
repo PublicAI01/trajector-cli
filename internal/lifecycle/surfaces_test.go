@@ -291,7 +291,7 @@ func TestDoctorAsksForARegisteredSessionFileThatWasNeverRead(t *testing.T) {
 	if problems != 0 {
 		t.Errorf("problems = %d, want none", problems)
 	}
-	if !strings.Contains(out, "fixed: asked for 1 never-read session file(s) of this project to be read") {
+	if !strings.Contains(out, "fixed: asked for the lines left to read in 1 session file(s) of this project to be read") {
 		t.Errorf("doctor = %q, want the never-read session asked for", out)
 	}
 	want := []apiproxy.Progress{{ProjectIDHash: e.status().Hash, Path: path, End: true}}
@@ -401,7 +401,7 @@ func TestDoctorLeavesNeverReadSessionsAloneWhereEarlierSessionsWereSkipped(t *te
 	if got := res.reports(); len(got) != 0 {
 		t.Errorf("the resident process was told %+v about a project enabled without its earlier sessions", got)
 	}
-	if strings.Contains(out, "never-read") {
+	if strings.Contains(out, "lines left to read") {
 		t.Errorf("doctor = %q, want no reading asked where the user asked for none", out)
 	}
 }
@@ -421,7 +421,7 @@ func TestDoctorAsksForANeverReadSessionWrittenAfterAGrantThatSkippedTheEarlierOn
 
 	_, out := e.doctor()
 
-	if !strings.Contains(out, "fixed: asked for 1 never-read session file(s) of this project to be read") {
+	if !strings.Contains(out, "fixed: asked for the lines left to read in 1 session file(s) of this project to be read") {
 		t.Errorf("doctor = %q, want the session written after the grant asked for", out)
 	}
 	want := []apiproxy.Progress{{ProjectIDHash: e.status().Hash, Path: later, End: true}}

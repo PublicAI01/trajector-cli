@@ -426,8 +426,8 @@ func heldOfProject(held []spool.Record, projectIDHash string) []spool.Record {
 
 // doctorEarlierSessions puts this project's session files back on the
 // one path that reads them: what it already had when it was enabled
-// is registered, and every entry still waiting for its first reading
-// is asked for, through the calls enable makes. Nothing but enable
+// is registered, and every entry whose file has lines left to read is
+// asked for, through the calls enable makes. Nothing but enable
 // ever looked for the files, and only a hook ever names a registered
 // one, so an install made by a build that registered them without
 // reading them, and a registration whose reading never ran, would
@@ -464,12 +464,12 @@ func (m *Machine) doctorEarlierSessions(ctx context.Context, f *report.Findings,
 		return
 	}
 	if err := m.readEarlierSessions(ctx, st, toRead); err != nil {
-		f.Problemf("%d never-read session file(s) of this project could not be asked for: %v", len(toRead), err)
+		f.Problemf("the lines left to read in %d session file(s) of this project could not be asked for: %v", len(toRead), err)
 		f.Detailf("The next session of this project reads them, where a reader can be started for it.")
 		return
 	}
 	if registered == 0 {
-		f.Fixedf("asked for %d never-read session file(s) of this project to be read", len(toRead))
+		f.Fixedf("asked for the lines left to read in %d session file(s) of this project to be read", len(toRead))
 		return
 	}
 	f.Fixedf("registered %d session file(s) of this project that no hook reported, and asked for them to be read", registered)

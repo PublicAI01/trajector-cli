@@ -196,7 +196,7 @@ func TestKeptCursor_IsNotKeptForAnEntryNotRemovedAndNotTakenUpByOneThatStands(t 
 
 	mustRegister(t, a.registry, otherProject, path)
 
-	if f, ok, err := a.registry.File(otherProject, path); err != nil || !ok || !f.NeverRead() {
+	if f, ok, err := a.registry.File(otherProject, path); err != nil || !ok || f.NextSegment != 0 || f.Offset != 0 {
 		t.Errorf("standing entry = %+v, %v, %v, want it as it was", f, ok, err)
 	}
 	if !kept.same(t, keptFileOf(a.dir, sessionID, "")) {
@@ -262,5 +262,94 @@ func TestKeptCursor_TheirDirectoryIsNoProject(t *testing.T) {
 	}
 	if _, dirs := names(t, a.dir); !slices.Contains(dirs, "cursors") {
 		t.Errorf("registry root directories = %q, want cursors among them", dirs)
+	}
+}
+
+func TestKeptCursor_UnregisterKeepsTheCursorOfEveryEntryWithoutItsPath(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	agent := agentOf(path, "agent-a1.jsonl")
+	writeFile(t, agent, assistantLine("a1", 0, "agent"))
+	before := readOneLine(t, a, path)
+	a.register(agent, "")
+	a.reader.Advance(agent)
+
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+
+	if projects, err := a.registry.Projects(); err != nil || len(projects) != 0 {
+		t.Errorf("Projects() = %q, %v, want none", projects, err)
+	}
+	for _, file := range []string{"", "subagents/agent-a1.jsonl"} {
+		keys := keysOf(t, keptFileOf(a.dir, sessionID, file))
+		if keys["path"] != nil || string(keys["next_segment"]) != "1" {
+			t.Errorf("kept cursor of %q = %v, want it without its path", file, keys)
+		}
+	}
+
+	second := assistantLine("m2", 0, "two")
+	appendFile(t, path, second)
+	a.register(path, "")
+	n := len(a.handed)
+	a.reader.Advance(path)
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed once registered again: indexes %v lines %q, want only the new line under index %d", indexes, lines, before.NextSegment)
+	}
+}
+
+func TestKeptCursor_ARegistrationKeepsTheCursorsOfADirectoryLeftWithoutItsProjectFile(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	if err := os.Remove(projectFileOf(a.dir)); err != nil {
+		t.Fatal(err)
+	}
+	second := assistantLine("m2", 0, "two")
+	appendFile(t, path, second)
+
+	a.register(path, "")
+	n := len(a.handed)
+	a.reader.Advance(path)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed after the directory was emptied: indexes %v lines %q, want only the new line under index %d", indexes, lines, before.NextSegment)
+	}
+}
+
+func TestKeptCursor_UnregisterKeepsTheFurthestOfTwoEntriesOfOneSessionFile(t *testing.T) {
+	a := newAdvancing(t)
+	first, second := mainPath(t), mainPath(t)
+	if digestOf(first) > digestOf(second) {
+		first, second = second, first
+	}
+	for path, next := range map[string]string{first: "4", second: "2"} {
+		writeFile(t, path, assistantLine("m1", 0, "one"))
+		a.register(path, "")
+		setKey(t, entryFileOf(a.dir, path), "next_segment", next)
+	}
+
+	if err := a.registry.Unregister(project); err != nil {
+		t.Fatal(err)
+	}
+
+	if next := string(keysOf(t, keptFileOf(a.dir, sessionID, ""))["next_segment"]); next != "4" {
+		t.Errorf("kept next_segment = %s, want 4, of the entry further on", next)
+	}
+}
+
+func TestKeptCursor_AnEntryWhoseCursorCannotBeKeptIsNotRemoved(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	writeFile(t, filepath.Join(a.dir, "cursors"), "")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	a.reader.Advance(path)
+
+	if f := a.entry(path); !sameFile(f, before) {
+		t.Errorf("entry = %+v, want it as it was: %+v", f, before)
 	}
 }

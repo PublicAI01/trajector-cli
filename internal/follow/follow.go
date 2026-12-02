@@ -50,7 +50,7 @@
 // from its start again; Contents counts such files.
 //
 // A kept cursor is an entry file without path, subpath, and signals,
-// written when its entry is removed. The next entry made for the same
+// written when its entry is removed, its project's included. The next entry made for the same
 // session and file, at any path and in any project, starts from it and
 // removes it; Prune removes one kept for 30 days. A new entry whose
 // file is there takes over, under its lock, the entry of the same
@@ -385,14 +385,16 @@ func (r *Registry) TellReasoning(projectIDHash string, at time.Time) (first bool
 }
 
 // Unregister removes projectIDHash's registry: its project directory,
-// every entry and cursor in it, and its project file, in whichever
-// layout it is. A project that has no registry is already
-// unregistered.
+// every entry in it, and its project file, in whichever layout it is.
+// The cursor of each entry this build reads is kept first, without its
+// path; one that cannot be kept does not hold the removal up. A project
+// that has no registry is already unregistered.
 func (r *Registry) Unregister(projectIDHash string) error {
 	if err := checkProjectIDHash(projectIDHash); err != nil {
 		return err
 	}
 	r.dropEarlierFiles(projectIDHash)
+	_ = r.keepCursors(r.everyCursor(projectIDHash))
 	if err := os.RemoveAll(r.projectDir(projectIDHash)); err != nil {
 		return err
 	}
@@ -418,19 +420,21 @@ func (r *Registry) Unregister(projectIDHash string) error {
 func (r *Registry) leave(projectIDHash string, held []*heldEntry, keepCursors bool) (removed int, err error) {
 	var noticed *drift.Signals
 	var leaving []*heldEntry
+	var cursors []entryFile
 	for _, h := range held {
 		e, ok, err := h.read()
 		if err != nil || !ok || !e.readable() {
 			continue
 		}
-		if keepCursors {
-			if err := r.keepCursor(e); err != nil {
-				return 0, err
-			}
-		}
 		leaving = append(leaving, h)
+		cursors = append(cursors, e)
 		if e.Signals != nil {
 			noticed = plus(noticed, *e.Signals)
+		}
+	}
+	if keepCursors {
+		if err := r.keepCursors(cursors); err != nil {
+			return 0, err
 		}
 	}
 	if noticed != nil {
@@ -534,7 +538,8 @@ func (r *Registry) readProject(projectIDHash string) (p projectFile, ok bool, er
 // one when create is set, and is refused otherwise; a project whose
 // migration is not finished is refused with ErrMigrationPending. A
 // project directory that stands without a project file is what an
-// earlier build's disable left; it is emptied before the project file
+// earlier build's disable left; the cursors of its entries are kept
+// and it is emptied before the project file
 // is created, so nothing in it is read as an entry of the new
 // registration.
 func (r *Registry) updateProject(projectIDHash string, create bool, change func(*projectFile) error) error {
@@ -544,6 +549,7 @@ func (r *Registry) updateProject(projectIDHash string, create bool, change func(
 			return nil, ErrNotRegistered
 		}
 		if old == nil {
+			_ = r.keepCursors(r.everyCursor(projectIDHash))
 			if err := os.RemoveAll(r.projectDir(projectIDHash)); err != nil {
 				return nil, err
 			}

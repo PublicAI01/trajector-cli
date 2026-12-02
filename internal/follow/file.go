@@ -197,12 +197,6 @@ func (f File) MainSession() bool {
 	return file == "" && strings.HasSuffix(f.Path, linesExt)
 }
 
-// NeverRead reports an entry nothing has ever consumed: no segment
-// taken from it and no byte of it read. It is the state a
-// registration leaves behind, and it separates a file still waiting
-// for its first reading from one whose reading is merely up to date.
-func (f File) NeverRead() bool { return f.NextSegment == 0 && f.Offset == 0 }
-
 // LastRead is when a read of the file last found something new. A file
 // never read, and one whose time was not written in the layout's own
 // form, has none. It is

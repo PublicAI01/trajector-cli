@@ -3,8 +3,10 @@ package follow
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/PublicAI01/trajector-cli/internal/fsatomic"
@@ -30,15 +32,71 @@ func (r *Registry) keptPath(path string) string {
 	return filepath.Join(r.keptDir(), cursorName(path)+jsonExt)
 }
 
-func (r *Registry) keepCursor(e entryFile) error {
-	data, err := keptForm(e)
-	if err != nil {
-		return err
+// keepCursors flushes none of the cursors it keeps on its own: a prune
+// or a disable keeps thousands at once. One that a power loss cuts short
+// does not parse, and is no kept cursor.
+func (r *Registry) keepCursors(entries []entryFile) error {
+	if len(entries) == 0 {
+		return nil
 	}
 	if err := userdirs.EnsureOwnerDir(r.keptDir()); err != nil {
 		return err
 	}
-	return fsatomic.WriteFile(r.keptPath(e.Path), data, 0o600)
+	for _, e := range entries {
+		data, err := keptForm(e)
+		if err != nil {
+			return err
+		}
+		if err := replaceUnflushed(r.keptPath(e.Path), data); err != nil {
+			return err
+		}
+	}
+	flushDir(r.keptDir())
+	return nil
+}
+
+// replaceUnflushed names its staged file as fsatomic does, so the sweep
+// of stale temporary files takes one left behind.
+func replaceUnflushed(target string, data []byte) error {
+	staged, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	_, werr := staged.Write(data)
+	if cerr := staged.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = fsatomic.Rename(staged.Name(), target, time.Second)
+	}
+	if werr != nil {
+		_ = os.Remove(staged.Name())
+	}
+	return werr
+}
+
+// everyCursor is the cursor of every entry of projectIDHash this build
+// reads, the furthest of each session file's.
+func (r *Registry) everyCursor(projectIDHash string) []entryFile {
+	dir := r.projectDir(projectIDHash)
+	names, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	furthest := map[string]entryFile{}
+	for _, name := range names {
+		if name.IsDir() || filepath.Ext(name.Name()) != jsonExt {
+			continue
+		}
+		e, err := readEntryFile(filepath.Join(dir, name.Name()))
+		if err != nil || !e.readable() || e.Path == "" {
+			continue
+		}
+		if was, ok := furthest[cursorName(e.Path)]; !ok || e.NextSegment > was.NextSegment {
+			furthest[cursorName(e.Path)] = e
+		}
+	}
+	return slices.Collect(maps.Values(furthest))
 }
 
 // keptForm leaves out what e noticed: its project file holds that
