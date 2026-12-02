@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/PublicAI01/trajector-cli/internal/consent"
 	"github.com/PublicAI01/trajector-cli/internal/fsatomic"
 	"github.com/PublicAI01/trajector-cli/internal/userdirs"
 )
@@ -341,6 +342,31 @@ func (s *Store) Resolve(token string) (Verdict, error) {
 func (s *Store) Records(token string) bool {
 	verdict, err := s.Resolve(token)
 	return err == nil && verdict.Records()
+}
+
+// Nearest returns the standing grant that dir belongs to: the one whose
+// root is dir or the nearest directory above it. A revoked grant is no
+// grant, so a directory whose own grant was revoked belongs to the next
+// root above it.
+func (s *Store) Nearest(dir string) (Grant, bool, error) {
+	grants, err := s.All()
+	if err != nil {
+		return Grant{}, false, err
+	}
+	var nearest Grant
+	found := false
+	for _, g := range grants {
+		if g.Revoked || g.RootPath == "" {
+			continue
+		}
+		if _, inside := consent.ProjectPosition(g.RootPath, dir); !inside {
+			continue
+		}
+		if !found || len(g.RootPath) > len(nearest.RootPath) {
+			nearest, found = g, true
+		}
+	}
+	return nearest, found, nil
 }
 
 // Active returns the standing grant for rootPath.

@@ -285,6 +285,19 @@ func TestASessionMovedIntoAWorktreeAndBackAfterAReadKeepsEveryLineUnderANewSegme
 	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
 }
 
+func TestASessionMovedIntoAWorktreeForGoodKeepsEveryLineUnderANewSegmentIndex(t *testing.T) {
+	r := newRelocation(t)
+	r.readThreeTurnsAtTheRoot()
+
+	r.move(r.home, r.away, r.worktree)
+	for range 3 {
+		r.turn(r.away, r.worktree)
+		r.read()
+	}
+
+	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+}
+
 func TestASessionMovedIntoAWorktreeAndBackUnreadKeepsEveryLineUnderANewSegmentIndex(t *testing.T) {
 	r := newRelocation(t)
 	r.readThreeTurnsAtTheRoot()

@@ -111,7 +111,7 @@ func (m *Machine) enableProject(ctx context.Context, projectDir string, choices 
 	// one buffered ahead already gone. bufio.NewReader hands this same
 	// reader back when the prompts wrap it again.
 	streams.In = bufio.NewReader(streams.In)
-	st, err := m.Project(projectDir)
+	st, err := m.projectAt(projectDir)
 	if err != nil {
 		return err
 	}

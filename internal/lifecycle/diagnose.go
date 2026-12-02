@@ -189,11 +189,23 @@ func oldestWaiting(sp *spool.Spool) time.Time {
 	return oldest
 }
 
-// Project resolves one project's full consent status. A store that
-// cannot be read surfaces as the error; the zero fields of a partial
-// status are never presented as facts.
+// Project resolves the full consent status of the project dir belongs
+// to: the nearest enabled root at or above dir, or dir itself when no
+// enabled root covers it. A store that cannot be read surfaces as the
+// error; the zero fields of a partial status are never presented as
+// facts.
 func (m *Machine) Project(dir string) (report.ProjectStatus, error) {
-	st, err := m.observeProject(dir)
+	return failOnUnreadableTable(m.observeProject(dir))
+}
+
+// projectAt is Project for the project rooted at dir exactly, whether or
+// not a root above dir is enabled. It is enable's question: enabling
+// means the directory it runs in.
+func (m *Machine) projectAt(dir string) (report.ProjectStatus, error) {
+	return failOnUnreadableTable(m.observe(dir, m.routes.Active))
+}
+
+func failOnUnreadableTable(st report.ProjectStatus, err error) (report.ProjectStatus, error) {
 	if err == nil && st.TableUnreadable != nil {
 		return st, st.TableUnreadable
 	}
@@ -208,13 +220,22 @@ func (m *Machine) Project(dir string) (report.ProjectStatus, error) {
 // still fails on it, because a caller that acts on a grant must never
 // act on the zero one.
 func (m *Machine) observeProject(dir string) (report.ProjectStatus, error) {
+	return m.observe(dir, m.routes.Nearest)
+}
+
+// observe is observeProject with the grant dir's project stands on
+// looked up by lookup, from dir in its canonical form.
+func (m *Machine) observe(dir string, lookup func(string) (routing.Grant, bool, error)) (report.ProjectStatus, error) {
 	root, err := consent.CanonicalRoot(dir)
 	if err != nil {
 		return report.ProjectStatus{}, err
 	}
+	grant, enabled, err := lookup(root)
+	if enabled {
+		root = grant.RootPath
+	}
 	st := report.ProjectStatus{Root: root, Hash: consent.ProjectIDHash(root)}
 
-	grant, enabled, err := m.routes.Active(root)
 	if unreadable, ok := errors.AsType[*routing.UnreadableError](err); ok {
 		st.TableUnreadable = unreadable
 	} else if err != nil {

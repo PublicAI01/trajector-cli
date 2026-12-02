@@ -176,6 +176,42 @@ func TestRevokeKeepsForwardingUpstream(t *testing.T) {
 	}
 }
 
+func TestNearestIsTheStandingRootClosestAtOrAboveTheDirectory(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outer := filepath.Join(base, "outer")
+	inner := filepath.Join(outer, "inner")
+	revoked := filepath.Join(outer, "revoked")
+	sibling := filepath.Join(base, "outer-sibling")
+	store, _ := openStore(t)
+	grant(t, store, "tok-outer", outer)
+	grant(t, store, "tok-inner", inner)
+	grant(t, store, "tok-revoked", revoked)
+	grant(t, store, "tok-sibling", sibling)
+	if err := store.Revoke(revoked, "2026-08-02T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		dir, want string
+	}{
+		{outer, "tok-outer"},
+		{filepath.Join(outer, "sub", "deeper"), "tok-outer"},
+		{inner, "tok-inner"},
+		{filepath.Join(inner, ".claude", "worktrees", "wt1"), "tok-inner"},
+		{filepath.Join(revoked, "sub"), "tok-outer"},
+		{filepath.Join(sibling, "sub"), "tok-sibling"},
+		{base, ""},
+	} {
+		g, ok, err := store.Nearest(tc.dir)
+		if err != nil || ok != (tc.want != "") || g.Token != tc.want {
+			t.Errorf("Nearest(%s) = %q, %v, %v; want %q", tc.dir, g.Token, ok, err, tc.want)
+		}
+	}
+}
+
 func TestPauseSuspendsEveryRouteAndMatchingResumeLifts(t *testing.T) {
 	store, table := openStore(t)
 	grant(t, store, "tok-a", "/home/dev/a")
