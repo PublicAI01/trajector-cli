@@ -11,8 +11,10 @@ import (
 // gone reports whether the file at path is gone for good: the file is
 // not there, and the directory that holds its session's main file is.
 // It is the one judgment of that, for every caller that drops an entry
-// for it: a reader, a prune and a migration. For a main file that directory is the one that held it; an
-// agent file lies further down, in the session's own directory, which
+// because its file is gone: a reader, a prune and a migration. A
+// takeover drops an entry because its file is at a new path, and asks
+// notAtItsPath instead. For a main file that directory is the one that
+// held it; an agent file lies further down, in the session's own directory, which
 // goes with the session when the session is removed. A directory of
 // main files that is gone as well says nothing about the file: a
 // volume that is not mounted, or a configuration directory moved
@@ -88,5 +90,5 @@ func (r *Registry) Prune(projectIDHash string, now time.Time, alive func(pid int
 		}
 		held = append(held, h)
 	}
-	return r.leave(projectIDHash, held)
+	return r.leave(projectIDHash, held, true)
 }

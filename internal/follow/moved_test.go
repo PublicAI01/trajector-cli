@@ -1,0 +1,258 @@
+package follow_test
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/PublicAI01/trajector-cli/internal/follow"
+)
+
+func TestTakeOver_ANewPathOfTheSameProjectGoesOnFromTheEntryWhoseFileMovedAway(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	second := assistantLine("m2", 0, "two")
+	appendFile(t, moved, second)
+
+	a.register(moved, "sub")
+	n := len(a.handed)
+	a.reader.Advance(moved)
+
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed at the new path: indexes %v lines %q, want only the new line under index %d", indexes, lines, before.NextSegment)
+	}
+	if paths, err := registeredPaths(a.registry); err != nil || !slices.Equal(paths, []string{moved}) {
+		t.Errorf("Contents().Paths = %q, %v, want only the new path", paths, err)
+	}
+	if f := a.entry(moved); f.Subpath != "sub" {
+		t.Errorf("entry = %+v, want the subpath of the registration", f)
+	}
+	if _, err := os.Stat(keptFileOf(a.dir, sessionID, "")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("kept cursor: stat = %v, want none once the cursor was taken over", err)
+	}
+}
+
+func TestTakeOver_AnEntryAnotherPlacedFirstLeavesTheMovedEntryAndItsCursorAsTheyAre(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	follow.BeforeTakenUpPlaces(t, func(target string) {
+		if err := follow.PlaceNew(target, fmt.Appendf(nil, `{"path":%q,"inode":0,"size":0,"offset":0,"next_segment":0,"message_ids":[]}`, moved)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	a.register(moved, "")
+
+	if f := a.entry(path); !sameFile(f, before) {
+		t.Errorf("moved entry = %+v, want it as it was: %+v", f, before)
+	}
+}
+
+func TestKeptCursor_StaysWhenAnotherPlacesTheEntryFirst(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	readOneLine(t, a, path)
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	a.reader.Advance(path)
+	moveFile(t, moved, path)
+	follow.BeforeTakenUpPlaces(t, func(target string) {
+		if err := follow.PlaceNew(target, fmt.Appendf(nil, `{"path":%q,"inode":0,"size":0,"offset":0,"next_segment":0,"message_ids":[]}`, path)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	a.register(path, "")
+
+	if _, err := os.Stat(keptFileOf(a.dir, sessionID, "")); err != nil {
+		t.Errorf("kept cursor once another placed the entry first: stat = %v, want it kept", err)
+	}
+}
+
+func TestTakeOver_AnotherProjectGoesOnFromTheEntryWhoseFileMovedIntoItAndBack(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	readOneLine(t, a, path)
+	other := a.reader
+	other.ProjectIDHash = otherProject
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	second := assistantLine("m2", 0, "two")
+	appendFile(t, moved, second)
+
+	mustRegister(t, a.registry, otherProject, moved)
+	other.Advance(moved)
+	moveFile(t, moved, path)
+	third := assistantLine("m3", 0, "three")
+	appendFile(t, path, third)
+	a.register(path, "")
+	a.reader.Advance(path)
+
+	if indexes, lines := a.handedSince(1); !slices.Equal(indexes, []int{1, 2}) || !slices.Equal(lines, []string{second, third}) {
+		t.Errorf("handed after the moves: indexes %v lines %q, want each new line once under the next index", indexes, lines)
+	}
+	if files, err := a.registry.Files(otherProject); err != nil || len(files) != 0 {
+		t.Errorf("Files(other project) = %+v, %v, want its entry gone with the file", files, err)
+	}
+}
+
+func TestTakeOver_AnEntryWhoseFileIsStillAtItsPathIsNotTakenOver(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	before := readOneLine(t, a, path)
+	copied := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	writeFile(t, copied, assistantLine("m1", 0, "one"))
+
+	mustRegister(t, a.registry, otherProject, copied)
+
+	if f, ok, err := a.registry.File(otherProject, copied); err != nil || !ok || !f.NeverRead() {
+		t.Errorf("entry of the copy = %+v, %v, %v, want one from byte 0", f, ok, err)
+	}
+	if f := a.entry(path); !sameFile(f, before) {
+		t.Errorf("entry of the file at its path = %+v, want it as it was: %+v", f, before)
+	}
+}
+
+func otherEntryFileOf(dir, path string) string {
+	return filepath.Join(dir, otherProject, digestOf(path)+".json")
+}
+
+// twoEntriesOfOneSessionFile registers, in each project, a file of the
+// same session at its own path, at the next segments given.
+func twoEntriesOfOneSessionFile(t *testing.T, a *advancing, next, otherNext string) (path, otherPath string) {
+	t.Helper()
+	path, otherPath = mainPath(t), mainPath(t)
+	writeFile(t, path, assistantLine("m1", 0, "one"))
+	writeFile(t, otherPath, assistantLine("m1", 0, "one"))
+	mustRegister(t, a.registry, project, path)
+	mustRegister(t, a.registry, otherProject, otherPath)
+	setKey(t, entryFileOf(a.dir, path), "next_segment", next)
+	setKey(t, otherEntryFileOf(a.dir, otherPath), "next_segment", otherNext)
+	return path, otherPath
+}
+
+func TestTakeOver_OfTwoMovedEntriesTheOneFurtherOnIsTakenOver(t *testing.T) {
+	a := newAdvancing(t)
+	path, otherPath := twoEntriesOfOneSessionFile(t, a, "4", "2")
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	if err := os.Remove(otherPath); err != nil {
+		t.Fatal(err)
+	}
+
+	a.register(moved, "")
+
+	if f := a.entry(moved); f.NextSegment != 4 {
+		t.Errorf("entry = %+v, want next segment 4, of the entry further on", f)
+	}
+}
+
+func TestTakeOver_AMovedEntryThisBuildCannotReadIsNotTakenOver(t *testing.T) {
+	a := newAdvancing(t)
+	path, otherPath := twoEntriesOfOneSessionFile(t, a, "2", "4")
+	setKey(t, otherEntryFileOf(a.dir, otherPath), "needs", `["kept-for-later"]`)
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+	if err := os.Remove(otherPath); err != nil {
+		t.Fatal(err)
+	}
+
+	a.register(moved, "")
+
+	if f := a.entry(moved); f.NextSegment != 2 {
+		t.Errorf("entry = %+v, want next segment 2, of the entry this build reads", f)
+	}
+}
+
+func TestTakeOver_TheNewEntryCarriesNoneOfWhatTheMovedEntryNoticed(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	readOneLine(t, a, path)
+	setKey(t, entryFileOf(a.dir, path), "signals", `{"assistant_lines_without_message_id":1}`)
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+
+	a.register(moved, "")
+
+	if signals := keysOf(t, entryFileOf(a.dir, moved))["signals"]; signals != nil {
+		t.Errorf("new entry signals = %s, want none: the project file counts them", signals)
+	}
+	if signals, err := signalsOf(a.registry); err != nil || signals.AssistantLinesWithoutMessageID != 1 {
+		t.Errorf("project signals = %+v, %v, want the moved entry's counted once", signals, err)
+	}
+}
+
+func TestTakeOver_AMovedEntryWinsOverAKeptCursor(t *testing.T) {
+	a := newAdvancing(t)
+	path := mainPath(t)
+	readOneLine(t, a, path)
+	setKey(t, entryFileOf(a.dir, path), "next_segment", "3")
+	writeFile(t, keptFileOf(a.dir, sessionID, ""), `{"inode":0,"size":0,"offset":0,"next_segment":1,"message_ids":[]}`)
+	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
+	moveFile(t, path, moved)
+
+	a.register(moved, "")
+
+	if f := a.entry(moved); f.NextSegment != 3 {
+		t.Errorf("entry = %+v, want next segment 3, of the moved entry", f)
+	}
+}
+
+func BenchmarkRegisterAll_ANewSessionFile(b *testing.B) {
+	for _, size := range []struct {
+		name           string
+		entries, perID int
+	}{
+		{"entries=0", 0, 0},
+		{"entries=2400", 2400, 1},
+		{"entries=1000/ids=120000", 1000, 120},
+	} {
+		b.Run(size.name, func(b *testing.B) {
+			dir := b.TempDir()
+			r := follow.Open(dir)
+			if err := r.RegisterAll(project, []string{filepath.Join(dir, "seed.jsonl")}, ""); err != nil {
+				b.Fatal(err)
+			}
+			sessions := b.TempDir()
+			for i := range size.entries {
+				session := filepath.Join(sessions, fmt.Sprintf("s%02d.jsonl", i%30))
+				path := filepath.Join(strings.TrimSuffix(session, ".jsonl"), "subagents", fmt.Sprintf("agent-%04d.jsonl", i))
+				ids := make([]string, size.perID)
+				for j := range ids {
+					ids[j] = fmt.Sprintf("msg_01%022d", i*size.perID+j)
+				}
+				data, err := json.Marshal(map[string]any{"path": path, "inode": 7, "size": 10, "offset": 10, "next_segment": 1, "message_ids": ids})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, project, digestOf(path)+".json"), data, 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			fresh := b.TempDir()
+			i := 0
+			for b.Loop() {
+				path := filepath.Join(fresh, fmt.Sprintf("new-%d.jsonl", i))
+				i++
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					b.Fatal(err)
+				}
+				if err := r.RegisterAll(project, []string{path}, ""); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

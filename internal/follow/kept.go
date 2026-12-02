@@ -19,10 +19,15 @@ const keptFor = 30 * 24 * time.Hour
 
 func (r *Registry) keptDir() string { return filepath.Join(r.dir, keptDirName) }
 
-// keptPath names the cursor by what names a segment, never by the path.
-func (r *Registry) keptPath(path string) string {
+// cursorName names the cursor of path by what names a segment, never
+// by the path.
+func cursorName(path string) string {
 	sessionID, file := identify(path)
-	return filepath.Join(r.keptDir(), digest(sessionID+"\x00"+file)+jsonExt)
+	return digest(sessionID + "\x00" + file)
+}
+
+func (r *Registry) keptPath(path string) string {
+	return filepath.Join(r.keptDir(), cursorName(path)+jsonExt)
 }
 
 func (r *Registry) keepCursor(e entryFile) error {

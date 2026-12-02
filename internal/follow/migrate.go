@@ -715,7 +715,7 @@ func (r *Registry) takePending(projectIDHash string) error {
 		if !ok {
 			continue
 		}
-		if err := r.create(projectIDHash, entryFile{Path: p.Path, Subpath: p.Subpath}); err != nil {
+		if err := r.create(projectIDHash, entryFile{Path: p.Path, Subpath: p.Subpath}, r.movedEntries(projectIDHash, []string{p.Path})); err != nil {
 			return err
 		}
 		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {

@@ -71,12 +71,18 @@ func readEntryFile(file string) (entryFile, error) {
 
 // create writes e as a new entry, and leaves an entry that is there
 // already as it is, readable or not: a registration never replaces an
-// entry. A new entry starts from the cursor kept for its session and
-// file, and takes its subpath from e.
-func (r *Registry) create(projectIDHash string, e entryFile) error {
+// entry. A new entry starts from the cursor of the entry moved names
+// for its session and file, or else from the cursor kept for them, and
+// takes its subpath from e.
+func (r *Registry) create(projectIDHash string, e entryFile, moved map[string]movedEntry) error {
 	target := r.entryPath(projectIDHash, e.Path)
 	if _, err := os.Lstat(target); err == nil {
 		return nil
+	}
+	if m, ok := moved[cursorName(e.Path)]; ok {
+		if took, err := r.takeOver(m, target, e); took || err != nil {
+			return err
+		}
 	}
 	kept, ok := r.keptCursor(e.Path)
 	if ok {
@@ -87,7 +93,11 @@ func (r *Registry) create(projectIDHash string, e entryFile) error {
 	if err != nil {
 		return err
 	}
-	if err := placeNew(target, data, true); err != nil || !ok {
+	if !ok {
+		return placeNew(target, data, true)
+	}
+	beforeTakenUpPlace(target)
+	if placed, err := placeNewly(target, data, true); err != nil || !placed {
 		return err
 	}
 	r.dropKeptCursor(e.Path)
@@ -131,12 +141,18 @@ func (r *Registry) TakesNewEntries(projectIDHash string) (asked bool, refused er
 // before it is linked; a caller that flushes many files at once later
 // leaves it unset.
 func placeNew(target string, data []byte, flush bool) error {
+	_, err := placeNewly(target, data, flush)
+	return err
+}
+
+// placeNewly is placeNew, and reports whether this call put data there.
+func placeNewly(target string, data []byte, flush bool) (placed bool, err error) {
 	if _, err := os.Lstat(target); err == nil {
-		return nil
+		return false, nil
 	}
 	staged, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+".new-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, werr := staged.Write(data)
 	if werr == nil && flush {
@@ -147,12 +163,13 @@ func placeNew(target string, data []byte, flush bool) error {
 	}
 	if werr == nil {
 		werr = os.Link(staged.Name(), target)
+		placed = werr == nil
 		if errors.Is(werr, fs.ErrExist) {
 			werr = nil
 		}
 	}
 	_ = os.Remove(staged.Name())
-	return werr
+	return placed, werr
 }
 
 // heldEntry is one entry whose lock this process holds. Writing an

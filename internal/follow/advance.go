@@ -212,7 +212,7 @@ func (rd Reader) roundHeld(held *heldEntry) (next, more bool) {
 	case Stored:
 	}
 	if res.Reaction == Vanished {
-		_, _ = rd.Registry.leave(rd.ProjectIDHash, []*heldEntry{held})
+		_, _ = rd.Registry.leave(rd.ProjectIDHash, []*heldEntry{held}, true)
 		return true, false
 	}
 	if !f.changedBy(res.File) && !noticed.Any() {

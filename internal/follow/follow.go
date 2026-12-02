@@ -52,7 +52,11 @@
 // A kept cursor is an entry file without path, subpath, and signals,
 // written when its entry is removed. The next entry made for the same
 // session and file, at any path and in any project, starts from it and
-// removes it; Prune removes one kept for 30 days.
+// removes it; Prune removes one kept for 30 days. A new entry whose
+// file is there takes over, under its lock, the entry of the same
+// session and file in any project whose file is no longer at its path:
+// it starts from that cursor, and that entry leaves without keeping
+// one. Such an entry wins over a kept cursor.
 //
 // A pending registration is {"path":…,"subpath":…}: a file a hook
 // registered while the project's registry waited for its migration. It
@@ -160,8 +164,9 @@ type projectFile struct {
 }
 
 // RegisterAll adds each of paths to projectIDHash's registry with the
-// cursor kept for its session and file, or a zero one, recording where
-// the session ran relative to the project root. Registering a path that is already registered changes nothing,
+// cursor it takes over or the one kept for its session and file, or a
+// zero one, recording where the session ran relative to the project
+// root. Registering a path that is already registered changes nothing,
 // its subpath included: the first registration of a session's file is
 // the one that knows where it ran. When every path is registered
 // already, nothing is written. Each path must be absolute: it is the
@@ -192,8 +197,9 @@ func (r *Registry) RegisterAll(projectIDHash string, paths []string, subpath str
 	if err := userdirs.EnsureOwnerDir(r.projectDir(projectIDHash)); err != nil {
 		return err
 	}
+	moved := r.movedEntries(projectIDHash, paths)
 	for _, path := range paths {
-		if err := r.create(projectIDHash, entryFile{Path: path, Subpath: subpath}); err != nil {
+		if err := r.create(projectIDHash, entryFile{Path: path, Subpath: subpath}, moved); err != nil {
 			return err
 		}
 	}
@@ -398,7 +404,8 @@ func (r *Registry) Unregister(projectIDHash string) error {
 
 // leave removes the entries of held, whose locks the caller holds,
 // from projectIDHash's registry, leaving the project's other entries in
-// place, and reports how many it removed. Each one's cursor is kept,
+// place, and reports how many it removed. Each one's cursor is kept
+// unless keepCursors is unset, for an entry another took over,
 // and what reading their files noticed is kept in the project file, in
 // one write for them all, before any of them is removed, and a session whose last entry is
 // removed loses its heat and its told mark with it. An entry removed
@@ -407,7 +414,7 @@ func (r *Registry) Unregister(projectIDHash string) error {
 // the one way an entry leaves: the reader of a file gone for good drops
 // its entry, and a prune the cold ones; nothing is left to read of
 // them, and no search of the project finds them again.
-func (r *Registry) leave(projectIDHash string, held []*heldEntry) (removed int, err error) {
+func (r *Registry) leave(projectIDHash string, held []*heldEntry, keepCursors bool) (removed int, err error) {
 	var noticed *drift.Signals
 	var leaving []*heldEntry
 	for _, h := range held {
@@ -415,8 +422,10 @@ func (r *Registry) leave(projectIDHash string, held []*heldEntry) (removed int, 
 		if err != nil || !ok || !e.readable() {
 			continue
 		}
-		if err := r.keepCursor(e); err != nil {
-			return 0, err
+		if keepCursors {
+			if err := r.keepCursor(e); err != nil {
+				return 0, err
+			}
 		}
 		leaving = append(leaving, h)
 		if e.Signals != nil {

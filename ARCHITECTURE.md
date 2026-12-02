@@ -134,9 +134,12 @@ file not read yet. A read holds
 the lock of the one entry it reads and writes that entry and no other,
 twice for a segment it stores: where the segment ends, then the cursor
 past it. A read that finds nothing new writes nothing. A hook adds the
-entries that are missing and refreshes the session's file, and waits
-for no read. The project file is rewritten rarely, under a lock of its
-own, which a read takes only when it removes its entry.
+entries that are missing and refreshes the session's file. For a file
+whose path changed, it waits at most two seconds for a read that
+holds the entry of the old path; when it cannot take that entry, it
+makes no entry, and the next hook does. The project file is rewritten
+rarely, under a lock of its own, which a read takes only when it
+removes its entry.
 
 The layout has a number, kept in the project file. A version that
 meets a number it does not know stops reading that project's session
