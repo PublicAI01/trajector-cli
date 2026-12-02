@@ -8,12 +8,15 @@ All notable changes to trajector are documented here. The format follows
 
 ### Fixed
 
-- A session file that Claude Code moves away and back, as it does when
-  a session enters and leaves a worktree, is recorded in full. Before,
-  trajector read the file again as a new one once it came back, and the
-  lines written after that were not recorded. Now trajector keeps how
-  far it read each session file for 30 days after it stops following
-  it, and goes on from there.
+- The lines of a session file written after Claude Code moves it away
+  and back (as when a session enters and leaves a worktree), after it
+  moves to another enabled project, and after its project is disabled
+  and enabled again are recorded; before, they were not. trajector now
+  keeps on this device how far it read each session file after it
+  stops following it, and goes on from there. Lines that a session
+  wrote in one project and that were not yet read when it moved to
+  another are not recorded, and records not yet uploaded when a project
+  is disabled are still deleted and not read again.
 
 ## [0.8.0] - 2026-11-24
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/PublicAI01/trajector-cli/internal/follow/discover"
+	"github.com/PublicAI01/trajector-cli/internal/harness/fakeplatform"
 	"github.com/PublicAI01/trajector-cli/internal/harness/proxytest"
 	"github.com/PublicAI01/trajector-cli/internal/lifecycle"
 	"github.com/PublicAI01/trajector-cli/internal/spool"
@@ -327,4 +328,51 @@ func TestASessionMovedToAnotherEnabledProjectAndBackBeforeAReadKeepsEveryLineUnd
 	r.read()
 
 	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+}
+
+func (r *relocation) disable(purge bool) {
+	r.t.Helper()
+	r.e.service.Stub("POST", "/v1/data-deletions", fakeplatform.JSON(202, map[string]any{}))
+	if err := r.e.machine().Disable(r.t.Context(), r.e.project, purge, r.e.io()); err != nil {
+		r.t.Fatalf("disable: %v\nstdout: %s\nstderr: %s", err, r.e.stdout, r.e.stderr)
+	}
+	r.note(fmt.Sprintf("disable purge=%v", purge))
+}
+
+func (r *relocation) enable(skipEarlier bool) {
+	r.t.Helper()
+	choices := lifecycle.EnableChoices{Shape: proxytest.WithoutProxy, SkipEarlier: skipEarlier}
+	r.e.startProxy()
+	if err := r.e.machine().Enable(r.t.Context(), r.e.project, choices, r.e.io()); err != nil {
+		r.t.Fatalf("enable: %v\nstdout: %s\nstderr: %s", err, r.e.stdout, r.e.stderr)
+	}
+	r.e.aProxylessTarget()
+	r.note(fmt.Sprintf("enable skip-earlier=%v", skipEarlier))
+}
+
+func TestAProjectDisabledAndEnabledAgainSendsEveryLineOnceUnderANewSegmentIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		purge, skipEarlier bool
+	}{
+		{"earlier sessions read", false, false},
+		{"earlier sessions skipped", false, true},
+		{"purged", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRelocation(t)
+			r.readThreeTurnsAtTheRoot()
+
+			r.disable(tc.purge)
+			if paths := r.e.registeredPaths(r.root); len(paths) != 0 {
+				t.Fatalf("registered after disable: %q, want none", paths)
+			}
+			r.turn(r.home, r.root)
+			r.enable(tc.skipEarlier)
+			r.turn(r.home, r.root)
+			r.read()
+
+			r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+		})
+	}
 }
