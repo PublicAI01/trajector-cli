@@ -184,7 +184,9 @@ type projectFile struct {
 // path as a pending registration, which the migration makes an entry
 // of, and the registration is refused with ErrMigrationPending: nothing
 // here waits for a migration. A path whose cursor is in an entry another
-// holds is left unregistered, for the next registration of it.
+// holds is left unregistered, for the next registration of it. A path of
+// a session file that has an entry in any project, whose file is still
+// at its path, is left unregistered: a session file has one entry.
 func (r *Registry) RegisterAll(projectIDHash string, paths []string, subpath string) error {
 	for _, path := range paths {
 		if !filepath.IsAbs(path) {

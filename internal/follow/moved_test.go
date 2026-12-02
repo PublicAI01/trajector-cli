@@ -224,20 +224,35 @@ func TestTakeOver_AnEntryWhoseFileCameBackToItsPathBeforeItWasLockedIsNotTakenOv
 	}
 }
 
-func TestTakeOver_AnEntryWhoseFileIsStillAtItsPathIsNotTakenOver(t *testing.T) {
-	a := newAdvancing(t)
-	path := mainPath(t)
-	before := readOneLine(t, a, path)
-	copied := filepath.Join(t.TempDir(), sessionID+".jsonl")
-	writeFile(t, copied, assistantLine("m1", 0, "one"))
+func TestRegisterAll_MakesNoEntryForASessionFileWhoseEntryStandsInAnyProject(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		another string
+		copied  bool
+	}{
+		{"another project, the same path", otherProject, false},
+		{"another project, a copy at another path", otherProject, true},
+		{"the same project, a copy at another path", project, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAdvancing(t)
+			path := mainPath(t)
+			before := readOneLine(t, a, path)
+			again := path
+			if tc.copied {
+				again = filepath.Join(t.TempDir(), sessionID+".jsonl")
+				writeFile(t, again, assistantLine("m1", 0, "one"))
+			}
 
-	mustRegister(t, a.registry, otherProject, copied)
+			mustRegister(t, a.registry, tc.another, again)
 
-	if f, ok, err := a.registry.File(otherProject, copied); err != nil || !ok || f.NextSegment != 0 || f.Offset != 0 {
-		t.Errorf("entry of the copy = %+v, %v, %v, want one from byte 0", f, ok, err)
-	}
-	if f := a.entry(path); !sameFile(f, before) {
-		t.Errorf("entry of the file at its path = %+v, want it as it was: %+v", f, before)
+			if _, ok, err := a.registry.File(tc.another, again); err != nil || ok {
+				t.Errorf("entry of %s in %s = %v, %v, want none", again, tc.another, ok, err)
+			}
+			if f := a.entry(path); !sameFile(f, before) {
+				t.Errorf("entry of the file at its path = %+v, want it as it was: %+v", f, before)
+			}
+		})
 	}
 }
 
@@ -246,14 +261,16 @@ func otherEntryFileOf(dir, path string) string {
 }
 
 // twoEntriesOfOneSessionFile registers, in each project, a file of the
-// same session at its own path, at the next segments given.
+// same session at its own path, at the next segments given. Each is
+// registered before its file is written, so neither registration finds
+// the other's file at its path.
 func twoEntriesOfOneSessionFile(t *testing.T, a *advancing, next, otherNext string) (path, otherPath string) {
 	t.Helper()
 	path, otherPath = mainPath(t), mainPath(t)
-	writeFile(t, path, assistantLine("m1", 0, "one"))
-	writeFile(t, otherPath, assistantLine("m1", 0, "one"))
 	mustRegister(t, a.registry, project, path)
 	mustRegister(t, a.registry, otherProject, otherPath)
+	writeFile(t, path, assistantLine("m1", 0, "one"))
+	writeFile(t, otherPath, assistantLine("m1", 0, "one"))
 	setKey(t, entryFileOf(a.dir, path), "next_segment", next)
 	setKey(t, otherEntryFileOf(a.dir, otherPath), "next_segment", otherNext)
 	return path, otherPath

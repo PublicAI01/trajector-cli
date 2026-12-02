@@ -391,6 +391,7 @@ func TestKeptCursor_IsNotKeptForAnEntryNotRemovedAndNotTakenUpByOneThatStands(t 
 	}
 
 	path := mainPath(t)
+	a.register(path, "")
 	mustRegister(t, a.registry, otherProject, path)
 	readOneLine(t, a, path)
 	if err := os.Remove(path); err != nil {
@@ -529,8 +530,8 @@ func TestKeptCursor_UnregisterKeepsTheFurthestOfTwoEntriesOfOneSessionFile(t *te
 		first, second = second, first
 	}
 	for path, next := range map[string]string{first: "4", second: "2"} {
-		writeFile(t, path, assistantLine("m1", 0, "one"))
 		a.register(path, "")
+		writeFile(t, path, assistantLine("m1", 0, "one"))
 		setKey(t, entryFileOf(a.dir, path), "next_segment", next)
 	}
 

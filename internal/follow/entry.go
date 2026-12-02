@@ -71,8 +71,10 @@ func readEntryFile(file string) (entryFile, error) {
 
 // create writes e as a new entry, and leaves an entry that is there
 // already as it is, readable or not: a registration never replaces an
-// entry. A new entry starts from the cursor of the entry moved names
-// for its session and file, or else from the cursor kept for them, and
+// entry. A session file has one entry on a device, so no entry is made
+// while moved names one, of any project, whose file is still at its
+// path. A new entry starts from the cursor of the entry moved names for
+// its session and file, or else from the cursor kept for them, and
 // takes its subpath from e.
 func (r *Registry) create(projectIDHash string, e entryFile, moved map[string]movedEntry) error {
 	target := r.entryPath(projectIDHash, e.Path)
@@ -80,6 +82,9 @@ func (r *Registry) create(projectIDHash string, e entryFile, moved map[string]mo
 		return nil
 	}
 	if m, ok := moved[cursorName(e.Path)]; ok {
+		if m.atItsPath {
+			return nil
+		}
 		if decided, err := r.takeOver(m, projectIDHash, target, e); decided || err != nil {
 			return err
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/consent"
 	"github.com/PublicAI01/trajector-cli/internal/follow"
 	"github.com/PublicAI01/trajector-cli/internal/follow/discover"
+	"github.com/PublicAI01/trajector-cli/internal/report"
 )
 
 // HookInput is what Claude Code writes on a hook's stdin: which session
@@ -134,6 +135,10 @@ func (m *Machine) registerSessionFile(dir string, hook HookInput) (registered bo
 // here: the session must not learn what the hook did, and the
 // registry is where the outcome is read afterwards.
 //
+// The marking, the report and the reader are for the project whose
+// entry reads the file, which is another project than the one dir
+// belongs to when that project's entry stood first.
+//
 // A project whose registry is waiting for its migration is not marked,
 // and its file is kept as a pending registration: the hook leaves the
 // migration to the one-shot reader.
@@ -146,17 +151,45 @@ func (m *Machine) followSession(ctx context.Context, dir string, hook HookInput,
 	if err != nil {
 		return
 	}
-	path := filepath.Clean(hook.SessionPath)
-	pid := sessionPID()
+	hash, root, path, ok := m.sessionEntry(st, hook)
+	if !ok {
+		return
+	}
 	if ended {
-		_ = m.registry.Cool(st.Hash, path)
+		_ = m.registry.Cool(hash, path)
 	} else {
-		_ = m.registry.Warm(st.Hash, path, pid, m.deps.Now())
+		_ = m.registry.Warm(hash, path, sessionPID(), m.deps.Now())
 	}
-	err = m.proxy.Progress(ctx, apiproxy.Progress{ProjectIDHash: st.Hash, Path: path, End: ended})
+	err = m.proxy.Progress(ctx, apiproxy.Progress{ProjectIDHash: hash, Path: path, End: ended})
 	if err != nil {
-		_ = m.spawnReader(ctx, dir)
+		_ = m.spawnReader(ctx, root)
 	}
+}
+
+// sessionEntry is the project whose entry reads the session file the
+// hook named, by its hash and root, and the path of that entry. It is
+// st's project when that project has an entry for the file, and
+// otherwise the project whose entry of the same file stood first. ok is
+// false when no entry stands, and when that project has no standing
+// grant.
+func (m *Machine) sessionEntry(st report.ProjectStatus, hook HookInput) (hash, root, path string, ok bool) {
+	hash, path, ok = m.registry.Holder(st.Hash, filepath.Clean(hook.SessionPath))
+	if !ok {
+		return "", "", "", false
+	}
+	if hash == st.Hash {
+		return hash, st.Root, path, true
+	}
+	grants, err := m.routes.All()
+	if err != nil {
+		return "", "", "", false
+	}
+	for _, g := range grants {
+		if g.ProjectIDHash == hash && !g.Revoked {
+			return hash, g.RootPath, path, true
+		}
+	}
+	return "", "", "", false
 }
 
 // leaveMigrationToReader starts the one-shot reader for the project at

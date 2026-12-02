@@ -266,3 +266,45 @@ func TestAHookStartsTheReaderForTheRootTheSessionBelongsTo(t *testing.T) {
 		t.Errorf("the spawned reader ran %q and exited %d, want it to read %s", args, exit, e.canonicalRoot())
 	}
 }
+
+func TestTheHooksOfAnOuterAndAnInnerProjectLeaveOneEntryForASessionFile(t *testing.T) {
+	proxytest.RequireSessionSources(t)
+	e := newEnv(t)
+	e.aProxylessTarget()
+	e.enableProject()
+	outer, inner := e.canonicalRoot(), e.below("inner")
+	e.grantRoot(inner, "tok-inner")
+	e.sessionStartedIn(inner)
+	path := e.nestedSessionFile()
+
+	e.hookIn(inner, inner, path)
+	e.hookIn(inner, inner, path)
+
+	if got := e.registeredPaths(inner); !slices.Equal(got, []string{path}) {
+		t.Errorf("inner registry = %q, want %s once", got, path)
+	}
+	if got := e.registeredPaths(outer); len(got) != 0 {
+		t.Errorf("outer registry = %q, want nothing", got)
+	}
+}
+
+func TestAHookMakesNoEntryForASessionFileAnotherProjectHasAnEntryOf(t *testing.T) {
+	proxytest.RequireSessionSources(t)
+	e := newEnv(t)
+	e.aProxylessTarget()
+	e.enableProject()
+	outer, inner := e.canonicalRoot(), e.below("inner")
+	e.grantRoot(inner, "tok-inner")
+	path := e.nestedSessionFile()
+	e.registerFile(outer, path, "inner")
+	e.sessionStartedIn(inner)
+
+	e.hookIn(inner, inner, path)
+
+	if got := e.registeredPaths(inner); len(got) != 0 {
+		t.Errorf("inner registry = %q, want nothing while the outer entry stands", got)
+	}
+	if got := e.registeredPaths(outer); !slices.Equal(got, []string{path}) {
+		t.Errorf("outer registry = %q, want its entry as it was", got)
+	}
+}

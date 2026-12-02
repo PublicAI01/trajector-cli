@@ -3,7 +3,6 @@ package lifecycle
 import (
 	"cmp"
 	"context"
-	"path/filepath"
 
 	"github.com/PublicAI01/trajector-cli/internal/claudesettings"
 	"github.com/PublicAI01/trajector-cli/internal/consent"
@@ -222,7 +221,11 @@ func (m *Machine) tellSession(dir string, hook HookInput) bool {
 	if !report.Recording(m.recordingFacts(st)).StoppedDeviceWide() {
 		return false
 	}
-	first, err := m.registry.Tell(st.Hash, filepath.Clean(hook.SessionPath))
+	hash, _, path, ok := m.sessionEntry(st, hook)
+	if !ok {
+		return false
+	}
+	first, err := m.registry.Tell(hash, path)
 	return err == nil && first
 }
 
@@ -255,7 +258,11 @@ func (m *Machine) tellReasoning(dir string, hook HookInput) (LaunchSurface, bool
 	if report.Recording(m.recordingFacts(st)).StoppedDeviceWide() {
 		return SurfaceUnknown, false
 	}
-	f, _, err := m.registry.File(st.Hash, filepath.Clean(hook.SessionPath))
+	hash, _, path, ok := m.sessionEntry(st, hook)
+	if !ok {
+		return SurfaceUnknown, false
+	}
+	f, _, err := m.registry.File(hash, path)
 	if err != nil {
 		return SurfaceUnknown, false
 	}
@@ -263,7 +270,7 @@ func (m *Machine) tellReasoning(dir string, hook HookInput) (LaunchSurface, bool
 	if read.Empty == 0 || read.Empty <= read.WithText {
 		return SurfaceUnknown, false
 	}
-	first, err := m.registry.TellReasoning(st.Hash, m.deps.Now())
+	first, err := m.registry.TellReasoning(hash, m.deps.Now())
 	if err != nil || !first {
 		return SurfaceUnknown, false
 	}

@@ -263,9 +263,7 @@ func TestAProjectEnabledAgainAsksForWhatItsSessionsWroteWhileItWasDisabled(t *te
 		t.Fatalf("enable: %v\nstdout: %s", err, r.e.stdout)
 	}
 
-	for deadline := time.Now().Add(10 * time.Second); !r.everyLineSent() && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		r.collect()
-	}
+	r.awaitEveryLineSent()
 	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
 }
 
@@ -447,6 +445,66 @@ func TestASessionStartedAtTheRootThatMovesIntoAnotherEnabledProjectIsSentByThatP
 	}
 	if got := r.e.registeredPaths(r.root); len(got) != 0 {
 		t.Errorf("registry of the project left = %q, want nothing", got)
+	}
+	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+}
+
+// end runs the hook a session runs when it ends, from cwd.
+func (r *relocation) end(dir, cwd string) {
+	r.t.Helper()
+	r.e.machine().SessionEnded(r.t.Context(), cwd, lifecycle.HookInput{
+		SessionID:   relocatedSession,
+		SessionPath: r.mainIn(dir),
+		Cwd:         cwd,
+		HookEvent:   "SessionEnd",
+	})
+	r.note(fmt.Sprintf("session end cwd=%s", r.label(cwd)))
+}
+
+// awaitEveryLineSent collects what a resident process reads until every
+// line written is sent, or for 10 seconds.
+func (r *relocation) awaitEveryLineSent() {
+	r.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !r.everyLineSent() && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		r.collect()
+	}
+}
+
+func TestASessionThatGoesIntoAnotherEnabledRootWithoutItsFileIsSentByTheProjectItStartedIn(t *testing.T) {
+	r := newRelocation(t)
+	r.e.sessionStartedIn(r.root)
+	r.readThreeTurnsAtTheRoot()
+	r.end(r.home, r.root)
+	other, _ := r.anotherEnabledProject()
+	servedProxy(t, r.e)
+
+	for range 3 {
+		r.turn(r.home, other)
+	}
+	r.awaitEveryLineSent()
+
+	if got := r.e.registeredPaths(other); len(got) != 0 {
+		t.Errorf("registry of the root the session went into = %q, want nothing", got)
+	}
+	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
+}
+
+func TestAnOuterProjectsColdEntryIsReadWhenItsSessionResumesInAnInnerProjectEnabledLater(t *testing.T) {
+	r := newRelocation(t)
+	r.readThreeTurnsAtTheRoot()
+	r.end(r.home, r.root)
+	inner := r.e.below("inner")
+	r.e.grantRoot(inner, "tok-inner")
+	r.e.sessionStartedIn(inner)
+	servedProxy(t, r.e)
+
+	for range 3 {
+		r.turn(r.home, inner)
+	}
+	r.awaitEveryLineSent()
+
+	if got := r.e.registeredPaths(inner); len(got) != 0 {
+		t.Errorf("inner registry = %q, want nothing while the outer entry stands", got)
 	}
 	r.assertEveryLineKeptUnderAnIndexNotSentBefore()
 }

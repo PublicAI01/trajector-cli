@@ -10,13 +10,16 @@ type movedEntry struct {
 	projectIDHash string
 	path          string
 	nextSegment   int
+	atItsPath     bool
 }
 
-// movedEntries are the entries, of any project, whose file is no longer
-// at their path, by cursor name, for the paths whose file is there and
-// projectIDHash has no entry of yet. Of two for one cursor name, the one further on wins.
-// It lists every entry of every project, so a registration asks it
-// once, and only when it has an entry to make.
+// movedEntries are the entries, of any project, of the session files at
+// paths that projectIDHash has no entry of yet, by cursor name: an entry
+// whose file is still at its path, which stands for the file and leaves
+// no entry to make, or else the entry whose file is no longer at its
+// path, the one further on of two. It lists every entry of every
+// project, so a registration asks it once, and only when it has an
+// entry to make.
 func (r *Registry) movedEntries(projectIDHash string, paths []string) map[string]movedEntry {
 	wanted := map[string]bool{}
 	for _, path := range paths {
@@ -39,7 +42,14 @@ func (r *Registry) movedEntries(projectIDHash string, paths []string) map[string
 		}
 		for _, e := range entries {
 			name := cursorName(e.Path)
-			if !wanted[name] || !e.readable() || !notAtItsPath(e.Path) {
+			if !wanted[name] || moved[name].atItsPath {
+				continue
+			}
+			if !notAtItsPath(e.Path) {
+				moved[name] = movedEntry{projectIDHash: project, path: e.Path, atItsPath: true}
+				continue
+			}
+			if !e.readable() {
 				continue
 			}
 			if was, ok := moved[name]; !ok || e.NextSegment > was.nextSegment {
@@ -48,6 +58,22 @@ func (r *Registry) movedEntries(projectIDHash string, paths []string) map[string
 		}
 	}
 	return moved
+}
+
+// Holder is the project whose entry reads the session file at path, and
+// the path of that entry: projectIDHash when it has an entry for path,
+// or else the project whose entry of the same session file still has
+// its file at its path, beside which a registration of path made no
+// entry. ok is false when neither stands.
+func (r *Registry) Holder(projectIDHash, path string) (holder, held string, ok bool) {
+	if _, err := os.Lstat(r.entryPath(projectIDHash, path)); err == nil {
+		return projectIDHash, path, true
+	}
+	m, found := r.movedEntries(projectIDHash, []string{path})[cursorName(path)]
+	if !found || !m.atItsPath {
+		return "", "", false
+	}
+	return m.projectIDHash, m.path, true
 }
 
 func notAtItsPath(path string) bool {
