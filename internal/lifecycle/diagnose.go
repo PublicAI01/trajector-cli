@@ -373,18 +373,18 @@ func (m *Machine) sessionFilesState(st report.ProjectStatus, reading sessionFile
 
 // readProjectTree takes the second reading: it walks the project's tree
 // once and holds what it found against paths, the path of every entry
-// the registry keeps, those this build does not read included. Such an
-// entry is registered, and a search that called its path unregistered
-// would ask the user to register what is registered already. The
-// counts above come from what this build reads, which is a different
-// question.
+// the registry keeps, those this build does not read included, and
+// against the entries of every other project. Such an entry is
+// registered, and a search that called its path unregistered would ask
+// the user to register what is registered already. The counts above
+// come from what this build reads, which is a different question.
 //
 // It registers nothing: registering is enable's and the session hooks'
 // alone. Where it found sessions the registry does not hold, it places
 // one file the way a registration does and removes it again, to learn
 // whether the registry takes a new entry at all.
 func (m *Machine) readProjectTree(state report.SessionFilesState, st report.ProjectStatus, paths []string) report.SessionFilesState {
-	found, err := discover.Walk(st.Root, m.claude().ConfigDir)
+	found, err := discover.Walk(st.Root, m.claude().ConfigDir, m.nearerRoots(st.Root))
 	if err != nil {
 		state.WalkErr = err
 		return state
@@ -395,8 +395,15 @@ func (m *Machine) readProjectTree(state report.SessionFilesState, st report.Proj
 	}
 	state.Walked = true
 	state.Gaps = found.Gaps
+	var unheld []string
 	for _, path := range found.Sessions {
-		if held[path] {
+		if !held[path] {
+			unheld = append(unheld, path)
+		}
+	}
+	elsewhere := m.registry.Holders(st.Hash, unheld)
+	for _, path := range unheld {
+		if elsewhere[path] != "" {
 			continue
 		}
 		state.Unregistered++

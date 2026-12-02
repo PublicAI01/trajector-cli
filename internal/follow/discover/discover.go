@@ -152,14 +152,16 @@ func abs(h int32) int64 {
 // session files stay out of reach.
 //
 // Every subdirectory is visited, .git and node_modules included;
-// symbolic links are not followed. Both root and configDir must be
-// absolute. A project directory that holds no session file is not an
-// error.
-func Walk(root, configDir string) (Result, error) {
-	return walk(root, configDir, Limit)
+// symbolic links are not followed, and neither is a directory in
+// nearer: the root of another enabled project below root, whose
+// directories and session files belong to that project. Both root and
+// configDir must be absolute. A project directory that holds no
+// session file is not an error.
+func Walk(root, configDir string, nearer []string) (Result, error) {
+	return walk(root, configDir, nearer, Limit)
 }
 
-func walk(root, configDir string, limit int) (Result, error) {
+func walk(root, configDir string, nearer []string, limit int) (Result, error) {
 	if !filepath.IsAbs(root) {
 		return Result{}, fmt.Errorf("discover: root %q is not absolute", root)
 	}
@@ -168,6 +170,10 @@ func walk(root, configDir string, limit int) (Result, error) {
 	}
 	root = filepath.Clean(root)
 	projects := filepath.Join(configDir, projectsDir)
+	apart := make(map[string]bool, len(nearer))
+	for _, dir := range nearer {
+		apart[filepath.Clean(dir)] = true
+	}
 
 	var res Result
 	err := filepath.WalkDir(root, func(dir string, d fs.DirEntry, err error) error {
@@ -181,7 +187,7 @@ func walk(root, configDir string, limit int) (Result, error) {
 		if !d.IsDir() {
 			return nil
 		}
-		if dir == projects {
+		if dir == projects || (dir != root && apart[dir]) {
 			return filepath.SkipDir
 		}
 		if res.visited == limit {

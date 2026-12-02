@@ -76,6 +76,29 @@ func (r *Registry) Holder(projectIDHash, path string) (holder, held string, ok b
 	return m.projectIDHash, m.path, true
 }
 
+// Holders is the project whose entry reads each of paths that has
+// one, by path, as Holder answers for one path. It lists every
+// project's entries once, and only when projectIDHash lacks an entry
+// of one of paths.
+func (r *Registry) Holders(projectIDHash string, paths []string) map[string]string {
+	holders := map[string]string{}
+	var rest []string
+	for _, path := range paths {
+		if _, err := os.Lstat(r.entryPath(projectIDHash, path)); err == nil {
+			holders[path] = projectIDHash
+		} else {
+			rest = append(rest, path)
+		}
+	}
+	moved := r.movedEntries(projectIDHash, rest)
+	for _, path := range rest {
+		if m, ok := moved[cursorName(path)]; ok && m.atItsPath {
+			holders[path] = m.projectIDHash
+		}
+	}
+	return holders
+}
+
 func notAtItsPath(path string) bool {
 	_, err := os.Lstat(path)
 	return errors.Is(err, fs.ErrNotExist)

@@ -500,7 +500,7 @@ func (m *Machine) earlierSessionsRepair(s report.SessionFilesState, st report.Pr
 		toRead, err = m.unreadSessions(st)
 		return 0, toRead, err
 	}
-	found, err := discover.Walk(st.Root, m.claude().ConfigDir)
+	found, err := discover.Walk(st.Root, m.claude().ConfigDir, m.nearerRoots(st.Root))
 	if err != nil {
 		return 0, nil, err
 	}

@@ -129,7 +129,7 @@ func writeFile(t *testing.T, p string) string {
 
 func mustWalk(t *testing.T, tr tree) Result {
 	t.Helper()
-	res, err := Walk(tr.root, tr.configDir)
+	res, err := Walk(tr.root, tr.configDir, nil)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}
@@ -189,6 +189,41 @@ func TestWalk_DoesNotSkipDotGitOrNodeModules(t *testing.T) {
 	}
 }
 
+func TestWalk_LeavesEverythingAtOrBelowANearerRootAlone(t *testing.T) {
+	tr := newTree(t)
+	inner := tr.mkdir(t, "inner")
+	tr.session(t, inner, "inner", time.Now())
+	tr.session(t, tr.mkdir(t, "inner/deeper"), "deeper", time.Now())
+	beside := tr.session(t, tr.mkdir(t, "inner-beside"), "beside", time.Now())
+	atRoot := tr.session(t, tr.root, "root", time.Now())
+
+	res, err := Walk(tr.root, tr.configDir, []string{inner})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{atRoot, beside}
+	slices.Sort(want)
+	slices.Sort(res.Files)
+	if !slices.Equal(res.Files, want) {
+		t.Errorf("Files = %v, want %v", res.Files, want)
+	}
+}
+
+func TestWalk_OfANearerRootItselfFindsItsSessions(t *testing.T) {
+	tr := newTree(t)
+	want := []string{tr.session(t, tr.root, "root", time.Now())}
+
+	res, err := Walk(tr.root, tr.configDir, []string{tr.root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(res.Files, want) {
+		t.Errorf("Files = %v, want %v", res.Files, want)
+	}
+}
+
 func TestWalk_DoesNotFollowSymbolicLinks(t *testing.T) {
 	tr := newTree(t)
 	outside := canonicalTempDir(t)
@@ -241,7 +276,7 @@ func TestWalk_TruncatesAtLimit(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			res, err := walk(tr.root, tr.configDir, c.limit)
+			res, err := walk(tr.root, tr.configDir, nil, c.limit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -508,7 +543,7 @@ func TestWalk_RejectsBadArguments(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if _, err := Walk(c.root, c.configDir); err == nil {
+			if _, err := Walk(c.root, c.configDir, nil); err == nil {
 				t.Error("Walk returned no error")
 			}
 		})

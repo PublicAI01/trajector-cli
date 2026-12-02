@@ -272,6 +272,28 @@ func (m *Machine) settleRegistriesApart(ctx context.Context) {
 	}
 }
 
+// nearerRoots is the root of every enabled project below root: the
+// directories a walk of root leaves alone, since everything at or below
+// one of them belongs to that project.
+func (m *Machine) nearerRoots(root string) []string {
+	var roots []string
+	for _, g := range below(root, m.enabledGrants()) {
+		roots = append(roots, g.RootPath)
+	}
+	return roots
+}
+
+// below is each of grants whose root lies below root.
+func below(root string, grants []routing.Grant) []routing.Grant {
+	var out []routing.Grant
+	for _, g := range grants {
+		if _, inside := consent.ProjectPosition(root, g.RootPath); inside && g.RootPath != root {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // enabledGrants is the grant of every enabled project, and none when
 // the routing table cannot be read.
 func (m *Machine) enabledGrants() []routing.Grant {

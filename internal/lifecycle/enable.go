@@ -209,10 +209,11 @@ func (m *Machine) enableProject(ctx context.Context, projectDir string, choices 
 	if choices.SkipEarlier {
 		fmt.Fprintln(streams.Out, report.EarlierSessionsSkipped)
 	} else {
-		earlier, err = discover.Walk(st.Root, m.claude().ConfigDir)
+		earlier, err = discover.Walk(st.Root, m.claude().ConfigDir, m.nearerRoots(st.Root))
 		if err != nil {
 			return fmt.Errorf("looking for this project's session files: %w", err)
 		}
+		earlier = m.notHeldElsewhere(st.Hash, earlier)
 		for _, line := range report.EarlierSessionLines(earlier) {
 			fmt.Fprintln(streams.Out, line)
 		}
@@ -443,6 +444,17 @@ func (m *Machine) confirmHooksWillRun(streams IO, root string, shape routing.Sha
 	return yes, nil
 }
 
+// notHeldElsewhere is found without the sessions whose files another
+// project's entry reads: a session file has one entry, so registering
+// them here makes nothing.
+func (m *Machine) notHeldElsewhere(projectIDHash string, found discover.Result) discover.Result {
+	holders := m.registry.Holders(projectIDHash, found.Sessions)
+	return found.OnlySessions(func(session string) bool {
+		h := holders[session]
+		return h == "" || h == projectIDHash
+	})
+}
+
 // registerEarlierSessions puts the session files found before the
 // install into the project's registry, and reports how many of them
 // this run is the first to register together with every session that
@@ -486,8 +498,12 @@ func (m *Machine) registerEarlierSessions(st report.ProjectStatus, found discove
 	if err := discover.Register(m.registry, projectIDHash, found); err != nil {
 		return 0, nil, err
 	}
+	after := make(map[string]bool, len(found.Sessions))
+	for _, path := range m.sessionFiles(projectIDHash, migrateFirst).Paths {
+		after[path] = true
+	}
 	for _, path := range found.Sessions {
-		if !before[path] {
+		if after[path] && !before[path] {
 			registered++
 		}
 	}
