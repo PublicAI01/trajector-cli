@@ -254,22 +254,18 @@ func (t *tailer) readLeftBehind(files []follow.File, now time.Time, readOne func
 	return read
 }
 
-// project is the enabled project a registry belongs to, by hash. A
-// project with no standing grant has nothing read for it. A registry
-// this process could not migrate, or that another process is
-// migrating, is not read this time.
+// project is the project a registry belongs to, by hash, when its
+// grant stands; a project with no standing grant has nothing read for
+// it. The one-shot reader asks the same of the grant and nothing
+// more. A registry this process could not migrate, or that another
+// process is migrating, is not read this time.
 func (t *tailer) project(hash string) (sessionread.Project, bool) {
-	grants, err := t.routes.All()
-	if err != nil {
+	g, ok, err := t.routes.StandingFor(hash)
+	if err != nil || !ok {
 		return sessionread.Project{}, false
 	}
-	for _, g := range grants {
-		if g.ProjectIDHash == hash && !g.Revoked {
-			if t.reader.Registry.Migrate(hash, t.reader.Now(), t.alive) != nil {
-				return sessionread.Project{}, false
-			}
-			return sessionread.ProjectOf(g), true
-		}
+	if t.reader.Registry.Migrate(hash, t.reader.Now(), t.alive) != nil {
+		return sessionread.Project{}, false
 	}
-	return sessionread.Project{}, false
+	return sessionread.ProjectOf(g), true
 }

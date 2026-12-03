@@ -1,12 +1,15 @@
 package lifecycle_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/PublicAI01/trajector-cli/internal/apiproxy"
 	"github.com/PublicAI01/trajector-cli/internal/harness/proxytest"
 	"github.com/PublicAI01/trajector-cli/internal/lifecycle"
 	"github.com/PublicAI01/trajector-cli/internal/proxylife"
@@ -97,5 +100,63 @@ func TestDoctorReadsWhatItAsksForInAProjectWhoseShapeHookWasRemovedByHand(t *tes
 	}
 	if got := len(e.storedRecords()); got == 0 {
 		t.Errorf("records stored = 0 after doctor reported the session asked for, want the reader it started to have read it")
+	}
+}
+
+// reportProgress posts one progress report to the served proxy, as a
+// hook of any project may, and returns the status it answered.
+func (e *env) reportProgress(ev apiproxy.Progress) int {
+	e.t.Helper()
+	body, err := json.Marshal(ev)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(e.t.Context(), http.MethodPost, "http://"+e.deps.ProxyAddr+apiproxy.ProgressPath, bytes.NewReader(body))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	proxytest.Authorize(req, e.deps.Layout)
+	resp, err := e.client.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestNeitherReaderReadsAProjectWithNoStandingGrant(t *testing.T) {
+	proxytest.RequireSessionSources(t)
+	for _, tc := range []struct {
+		name    string
+		revoked bool
+	}{
+		{"never enabled", false},
+		{"revoked", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.aProxylessTarget()
+			root := e.canonicalRoot()
+			if tc.revoked {
+				e.enableProject()
+				e.injectWithProxy()
+				e.sandbox.RevokeProject(root, "")
+			}
+			main := e.putSessionFile("-work-sample/0f1e2d3c.jsonl", `{"type":"assistant","message":{"id":"m1"}}`+"\n")
+			e.registerFile(root, main, "")
+
+			e.machine().ReadSessionFiles(t.Context(), e.project, discardIO())
+			if got := len(e.storedRecords()); got != 0 {
+				t.Errorf("records stored by the one-shot reader = %d, want none", got)
+			}
+
+			servedProxy(t, e)
+			if status := e.reportProgress(apiproxy.Progress{ProjectIDHash: proxytest.ProjectIDHash(root), Path: main}); status != http.StatusNotFound {
+				t.Errorf("progress = %d, want 404", status)
+			}
+			if got := len(e.storedRecords()); got != 0 {
+				t.Errorf("records stored by the resident process = %d, want none", got)
+			}
+		})
 	}
 }

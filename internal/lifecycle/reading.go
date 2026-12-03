@@ -6,6 +6,7 @@ import (
 
 	"github.com/PublicAI01/trajector-cli/internal/apiproxy"
 	"github.com/PublicAI01/trajector-cli/internal/claudesettings"
+	"github.com/PublicAI01/trajector-cli/internal/consent"
 	"github.com/PublicAI01/trajector-cli/internal/report"
 	"github.com/PublicAI01/trajector-cli/internal/routing"
 	"github.com/PublicAI01/trajector-cli/internal/sessionread"
@@ -82,8 +83,8 @@ func (m *Machine) readEarlierSessions(ctx context.Context, st report.ProjectStat
 // released it — and it says nothing: its streams are the null device,
 // and it reports no outcome.
 //
-// For a project that is enabled and whose injection stands, one run
-// does three things, in this order:
+// For a project whose grant stands, one run does three things, in this
+// order:
 //   - it migrates the project's registry to this build's layout. A
 //     caller that may not wait for a migration starts this process to
 //     have it done. A registry this run cannot migrate, or one another
@@ -101,10 +102,11 @@ func (m *Machine) readEarlierSessions(ctx context.Context, st report.ProjectStat
 // A spool that cannot be opened ends the run before the migration;
 // the resident process is still brought up.
 //
-// A project that is not enabled, or whose injection was removed, gets
-// none of the three: no injection stands, so no session of Claude
-// Code's ran under one, and its registry waits for the resident process
-// or a command to migrate it.
+// A directory no standing grant covers gets none of the three, and its
+// registry waits for a command to migrate it. The grant is the
+// project's consent, and the resident process asks it the same. A
+// project is read with or without an injection in its settings file:
+// the hooks that report a session may stand without one.
 //
 // A project the routing table does not clear is nothing to read
 // either: the reader asks the table the same question the proxy asks
@@ -115,8 +117,12 @@ func (m *Machine) readEarlierSessions(ctx context.Context, st report.ProjectStat
 // grant records, never a reading of the settings file, so a
 // hand-edited file cannot make two runs disagree about one project.
 func (m *Machine) ReadSessionFiles(ctx context.Context, projectDir string, streams IO) {
-	st, err := m.Project(projectDir)
-	if err != nil || !st.Enabled || !st.Injected {
+	root, err := consent.CanonicalRoot(projectDir)
+	if err != nil {
+		return
+	}
+	g, ok, err := m.routes.Nearest(root)
+	if err != nil || !ok {
 		return
 	}
 	defer func() { _ = m.EnsureProxy(ctx, projectDir, streams) }()
@@ -125,8 +131,8 @@ func (m *Machine) ReadSessionFiles(ctx context.Context, projectDir string, strea
 	if err != nil {
 		return
 	}
-	project := sessionread.Project{Token: st.Token, Hash: st.Hash, Root: st.Root, Shape: st.Shape}
-	registered := m.sessionFiles(st.Hash, migrateFirst)
+	project := sessionread.ProjectOf(g)
+	registered := m.sessionFiles(project.Hash, migrateFirst)
 	var paths []string
 	for _, f := range registered.Files {
 		paths = append(paths, f.Path)
