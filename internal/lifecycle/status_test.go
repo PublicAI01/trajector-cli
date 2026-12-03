@@ -613,3 +613,22 @@ func (e *env) waitDroppedOnDisk(n int) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestStatusCountsAProjectEnabledAgainAfterADisableOnce(t *testing.T) {
+	e := newEnv(t)
+	e.startProxy()
+	if err := e.machine().Enable(t.Context(), e.project, choices(proxytest.WithProxy), e.io()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.machine().Disable(t.Context(), e.project, false, e.io()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.machine().Enable(t.Context(), e.project, choices(proxytest.WithProxy), e.io()); err != nil {
+		t.Fatal(err)
+	}
+	e.stdout.Reset()
+
+	if out := e.statusOutput(); !strings.Contains(out, "Recording: on (1 project(s))") {
+		t.Errorf("status = %q, want the one enabled project counted once", out)
+	}
+}
