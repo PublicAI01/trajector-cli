@@ -4,7 +4,7 @@ All notable changes to trajector are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.8.1] - 2026-12-03
 
 ### Fixed
 
@@ -1352,6 +1352,7 @@ Hardened ahead of the tag:
 - State files are replaced and read atomically on every platform,
   Windows rename collisions included.
 
+[0.8.1]: https://github.com/PublicAI01/trajector-cli/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/PublicAI01/trajector-cli/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/PublicAI01/trajector-cli/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/PublicAI01/trajector-cli/compare/v0.6.1...v0.7.0
