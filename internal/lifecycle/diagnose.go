@@ -89,7 +89,7 @@ func (m *Machine) diagnose(ctx context.Context, dir string, reading sessionFileR
 	}
 	st.ReconfirmPending = reconfirmPending(st)
 	d.Project = st
-	if grants, err := m.routes.All(); err == nil {
+	if grants, err := m.routes.Standing(); err == nil {
 		d.EnabledProjects = len(grants)
 	}
 	if st.Enabled {
