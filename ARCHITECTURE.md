@@ -172,10 +172,16 @@ directory that held its session still is. An entry whose file is gone
 for good, in a session that is not running, is not carried over by a
 migration, and such entries are removed when an upgrade finishes and
 when `trajector doctor` runs; a read that finds its own file gone for
-good removes the entry at once. An entry whose file is still there is
-never removed, and neither is one whose directory is out of reach with
-it, as on a volume that is not mounted: registering the file again
-would read it from its start.
+good removes the entry at once. None of these removes an entry whose
+file is still there, or one whose directory is out of reach with it,
+as on a volume that is not mounted: what the device keeps of an entry
+it removed lasts 30 days, and registering the file after that would
+read it from its start. An entry whose file is still there leaves with
+the registry of its project when the project is disabled. It also
+leaves when a project enabled below its own has an entry for the same
+file: the finish of an upgrade and `trajector doctor` remove the entry
+of the project above, and the one that stays goes on from whichever of
+the two has read further.
 
 ## Upgrading itself
 
