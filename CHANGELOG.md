@@ -52,6 +52,11 @@ All notable changes to trajector are documented here. The format follows
   were not recorded. The lines of a session file that are not read then
   stay in the file, and a later reading takes them when the spool has
   room.
+- Session files that a full spool left partly unread are read once the
+  spool has room again, also when their session has ended or the proxy
+  did not run for a day in between. Before, such a file waited until a
+  Claude Code hook named its session again or `trajector doctor` ran,
+  and the lines of a session that was over could stay unread.
 
 ### Changed
 
