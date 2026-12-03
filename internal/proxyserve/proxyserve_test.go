@@ -458,16 +458,20 @@ func TestProxyTakeoverNeverUploadsARecordUnderTwoBatchIDs(t *testing.T) {
 	go func() {
 		// Take the port the moment it is free, as a newer binary's
 		// takeover does after asking the old proxy to drain.
+		a := e.assembly
 		for {
-			conn, err := (&net.Dialer{Timeout: 100 * time.Millisecond}).DialContext(t.Context(), "tcp", addr)
-			if err != nil {
+			l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr)
+			if err == nil {
+				a.Listener = l
 				break
 			}
-			conn.Close()
+			if t.Context().Err() != nil {
+				return
+			}
 			time.Sleep(5 * time.Millisecond)
 		}
 		close(bound)
-		successor <- proxyserve.Serve(context.Background(), e.assembly, time.Hour, io.Discard, io.Discard)
+		successor <- proxyserve.Serve(context.Background(), a, time.Hour, io.Discard, io.Discard)
 	}()
 	select {
 	case <-bound:
