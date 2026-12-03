@@ -127,8 +127,8 @@ func (s *Spool) writeDeclaredRecord(data []byte, want envelope.Kind) error {
 // rawcall one goes through: the same refusals, the same day, the same
 // atomic write, and the same idempotence by record id. What the slot
 // changes is only what the table says about it — whether an index line
-// is written beside the record, and whether its bytes are charged to
-// the quota.
+// is written beside the record, whether its bytes are charged to the
+// quota, and how much of the quota it may fill.
 //
 // The refusals are the slot's guard and not the caller's: a record
 // that names no session or no capture time can never be addressed for
@@ -188,7 +188,7 @@ func (s *Spool) storeRecord(sl slot, data []byte, want envelope.Kind) error {
 	if s.recordExistsLocked(sl, id) {
 		return nil
 	}
-	if sl.counted && s.wouldExceedLocked(int64(len(data))+int64(len(line))) {
+	if sl.counted && s.wouldExceedLocked(sl, int64(len(data))+int64(len(line))) {
 		return ErrQuotaExceeded
 	}
 

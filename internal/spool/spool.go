@@ -1,6 +1,7 @@
 // Package spool stores captured records on disk until upload. It has
 // three slots under one directory and one quota, which two of them
-// count against. The layout is a documented product contract:
+// count against and only rawcalls may fill to the end. The layout is a
+// documented product contract:
 //
 //	<dir>/<YYYYMMDD>/<request_id>.json                one serialized rawcall envelope
 //	<dir>/<YYYYMMDD>/index.jsonl                      advisory sidecar index of that day
@@ -13,11 +14,12 @@
 // its own. In every slot the files are the source of truth; where a
 // slot keeps an index, that index only accelerates batching and
 // deletion and can always be rebuilt by rescanning its day directory.
-// Which directory a slot uses, whether it keeps an index, and whether
-// its bytes count against the quota are stated once, in the slot
-// table, so no walk decides any of the three by name. Directories are
-// 0700 and files 0600: stored records hold unredacted data and must
-// stay private to the user until masked and uploaded.
+// Which directory a slot uses, whether it keeps an index, whether its
+// bytes count against the quota, and how much of the quota it may fill
+// are stated once, in the slot table, so no walk decides any of them by
+// name. Directories are 0700 and files 0600: stored records hold
+// unredacted data and must stay private to the user until masked and
+// uploaded.
 package spool
 
 import (
@@ -40,8 +42,16 @@ import (
 
 // DefaultQuota bounds total spool size. When the quota is reached the
 // spool stops accepting writes but never evicts: a captured rawcall
-// must not be dropped silently.
+// must not be dropped silently. Every write to the records slot stops
+// earlier, at three quarters of the quota.
 const DefaultQuota = 2 << 30
+
+// rawcallReserveDivisor sets the share of the quota only rawcalls may
+// fill: the quota divided by it. It is a share and not a size so that
+// it follows the quota the service sets. While uploads run, a rawcall
+// waits about one flush interval and one batch; the reserve is what
+// carries recording through the time they do not.
+const rawcallReserveDivisor = 4
 
 // ErrQuotaExceeded reports a write refused because it would push the
 // spool past its quota. Callers must treat this as stop-recording, not
@@ -51,8 +61,10 @@ const DefaultQuota = 2 << 30
 // exists only in the moment it crosses the proxy: refused, it is
 // gone. A segment is read from a file that stays on disk: refused,
 // its reader leaves its position where it was and the segment is
-// merely late. The spool refuses both all the same; what a caller does
-// next is its own.
+// merely late. So the records slot is refused first, while the reserve
+// is still free, and the reserve is left to rawcalls: a reader that
+// keeps every byte upload frees would otherwise leave none for the
+// records that cannot wait. What a caller does next is its own.
 var ErrQuotaExceeded = errors.New("spool: quota exceeded")
 
 // ErrDirGone reports a write refused because the spool directory no
@@ -92,11 +104,14 @@ type slot struct {
 	// nothing uploads has no way to drain itself, so charging it would
 	// let records this build cannot mask stop recording device-wide.
 	counted bool
+	// leavesReserve says a write to the slot is refused once it would
+	// reach into the reserve, not only past the quota.
+	leavesReserve bool
 }
 
 var (
 	rawcallSlot = slot{indexed: true, counted: true}
-	recordSlot  = slot{dir: recordsDirName, indexed: true, counted: true}
+	recordSlot  = slot{dir: recordsDirName, indexed: true, counted: true, leavesReserve: true}
 	heldSlot    = slot{dir: heldDirName}
 
 	// slots is the whole table, and the only statement of which
@@ -109,6 +124,13 @@ var (
 // slot of its own rather than being a day of rawcalls.
 func isSlotDir(name string) bool {
 	return slices.ContainsFunc(slots, func(sl slot) bool { return sl.dir != "" && sl.dir == name })
+}
+
+func (sl slot) limit(quota int64) int64 {
+	if sl.leavesReserve {
+		return quota - quota/rawcallReserveDivisor
+	}
+	return quota
 }
 
 // root is where the slot's day directories live.
@@ -429,16 +451,17 @@ func (s *Spool) rederiveLocked() {
 	s.sig = sig
 }
 
-// wouldExceedLocked reports whether extra more bytes would put usage
-// over quota, re-deriving from disk before answering yes: the bytes
-// being counted may have been freed by another handle without the
-// signature noticing, and a wrong yes drops a rawcall.
-func (s *Spool) wouldExceedLocked(extra int64) bool {
-	if s.usage+extra <= s.quota {
+// wouldExceedLocked reports whether extra more bytes written to sl
+// would put usage over the slot's limit, re-deriving from disk before
+// answering yes: the bytes being counted may have been freed by another
+// handle without the signature noticing, and a wrong yes drops a
+// rawcall.
+func (s *Spool) wouldExceedLocked(sl slot, extra int64) bool {
+	if s.usage+extra <= sl.limit(s.quota) {
 		return false
 	}
 	s.rederiveLocked()
-	return s.usage+extra > s.quota
+	return s.usage+extra > sl.limit(s.quota)
 }
 
 // Write stores one rawcall atomically and appends it to the day's
@@ -479,7 +502,7 @@ func (s *Spool) Write(env envelope.Envelope) error {
 		replaced = info.Size()
 	}
 	needed := int64(len(data)) + int64(len(line))
-	if s.wouldExceedLocked(needed - replaced) {
+	if s.wouldExceedLocked(rawcallSlot, needed-replaced) {
 		return ErrQuotaExceeded
 	}
 
@@ -554,14 +577,15 @@ func (s *Spool) mkdirLocked(dir string) error {
 	return nil
 }
 
-// Writable probes whether the spool can currently accept a write: the
-// directory accepts new files and the quota is not exhausted. The probe
-// file never becomes visible to readers.
+// Writable probes whether the spool can currently accept a rawcall: the
+// directory accepts new files and the quota is not exhausted. A spool
+// whose records slot is refused for the reserve still answers yes:
+// recording goes on. The probe file never becomes visible to readers.
 func (s *Spool) Writable() error {
 	s.mu.Lock()
 	s.refreshLocked()
 	// Room for even one more byte is the bar: the quota refuses when full.
-	full := s.wouldExceedLocked(1)
+	full := s.wouldExceedLocked(rawcallSlot, 1)
 	s.mu.Unlock()
 	if full {
 		return ErrQuotaExceeded
@@ -851,10 +875,11 @@ func (s *Spool) Quota() int64 {
 	return s.quota
 }
 
-// SetQuota adjusts the limit for subsequent writes; the service tunes
-// it through the upload handshake. A non-positive quota is ignored:
-// nothing may turn the bound off, and shrinking below current usage
-// only stops recording — it never evicts what was captured.
+// SetQuota adjusts the limit for subsequent writes, and the reserve
+// with it; the service tunes it through the upload handshake. A
+// non-positive quota is ignored: nothing may turn the bound off, and
+// shrinking below current usage only stops recording — it never evicts
+// what was captured.
 func (s *Spool) SetQuota(quota int64) {
 	if quota <= 0 {
 		return
