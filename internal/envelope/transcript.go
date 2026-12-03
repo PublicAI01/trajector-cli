@@ -25,9 +25,10 @@ const (
 	recordIDHexLength          = 32
 )
 
-// Injection values report this client's own state for the project the
-// session ran in: whether it forwarded the session's API traffic, or
-// only read the session files.
+// Injection values state the shape the user chose when enabling the
+// project the session ran in: with the proxy, or reading the session
+// files only. They do not say whether the API traffic of any one
+// session went through the proxy.
 const (
 	InjectionProxy    = "proxy"
 	InjectionTailOnly = "tail_only"

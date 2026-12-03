@@ -320,9 +320,9 @@ func holdSegment(sp *spool.Spool, seg envelope.Segment) error {
 	return sp.Hold(data)
 }
 
-// InjectionValue names, for a record, what this client did with the
-// project's traffic: forwarded it, or only read the files it left. It
-// is the wire spelling of the shape the grant records.
+// InjectionValue is the wire spelling of the shape the grant records:
+// what the user chose at enable, not a reading of where the traffic of
+// any one session went.
 func InjectionValue(shape routing.Shape) string {
 	if shape == routing.WithoutProxy {
 		return envelope.InjectionTailOnly

@@ -140,9 +140,9 @@ func (m *Machine) ReadSessionFiles(ctx context.Context, projectDir string, strea
 	m.reader(sp).ReadEvery(project, paths, registered.Unfinished)
 }
 
-// injectionValue names, for a record, what this client did with the
-// project's traffic: forwarded it, or only read the files it left. It
-// is the wire spelling of the shape the grant records.
+// injectionValue is the wire spelling of the shape the grant records:
+// what the user chose at enable, not a reading of where the traffic of
+// any one session went.
 func injectionValue(shape routing.Shape) string {
 	return sessionread.InjectionValue(shape)
 }
