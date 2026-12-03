@@ -101,6 +101,9 @@ func TestDoctorReadsWhatItAsksForInAProjectWhoseShapeHookWasRemovedByHand(t *tes
 	if got := len(e.storedRecords()); got == 0 {
 		t.Errorf("records stored = 0 after doctor reported the session asked for, want the reader it started to have read it")
 	}
+	if !strings.Contains(out, "The project is still enabled: its session files may still be read and uploaded.") {
+		t.Errorf("doctor = %q, want the user told what still reads this project", out)
+	}
 }
 
 // reportProgress posts one progress report to the served proxy, as a

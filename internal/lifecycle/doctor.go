@@ -587,9 +587,12 @@ func (m *Machine) doctorInjection(ctx context.Context, f *report.Findings, st re
 		return nil
 
 	case st.Enabled && !st.Injected:
-		// Re-injecting would resume capture the user may have stopped on
-		// purpose by hand-editing; consent questions are theirs to answer.
+		// The injection is not restored here: the user may have taken it
+		// out on purpose, and consent questions are theirs to answer. Only
+		// disable withdraws the grant, and the user is told the project
+		// is still enabled.
 		f.Problemf("the routing table grants this project but its settings inject nothing.")
+		f.Detailf("The project is still enabled: its session files may still be read and uploaded.")
 		f.Detailf("Run `trajector enable` %s to restore the injection,", routing.ReEnableCaveat)
 		f.Detailf("or `trajector disable` to withdraw this project.")
 		return nil
