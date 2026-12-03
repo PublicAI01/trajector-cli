@@ -32,7 +32,7 @@ func newHeldReads(t *testing.T, sessions int) *heldReads {
 	t.Helper()
 	proxytest.RequireSessionSources(t)
 	e := newEnv(t)
-	e.sandbox.SeedHandshake(proxytest.Handshake{SpoolQuotaBytes: 8 << 20, FlushBytes: 1 << 20})
+	e.sandbox.SeedHandshake(proxytest.Handshake{SpoolQuotaBytes: 1 << 20, FlushBytes: 128 << 10})
 	root := t.TempDir()
 	hash := proxytest.ProjectIDHash(root)
 	e.sandbox.GrantProject(proxytest.Grant{Token: "tok-proj", ProjectIDHash: hash, RootPath: root, Upstream: "https://api.anthropic.com"})

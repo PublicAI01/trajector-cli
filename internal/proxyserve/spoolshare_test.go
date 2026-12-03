@@ -18,7 +18,7 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/platform"
 )
 
-var earlierSessionSizes = []int{22916, 32488, 41948, 51992, 64700, 78696, 95052, 126840, 177212, 348116}
+var earlierSessionSizes = []int{2864, 4061, 5244, 6499, 8088, 9837, 11882, 15855, 22152, 43514}
 
 func earlierSession(i int) string {
 	size := earlierSessionSizes[i%len(earlierSessionSizes)]
@@ -69,7 +69,7 @@ func (e *env) exchange(upstream *fakeupstream.Server, id string, body []byte) {
 func TestAFirstReadOfEarlierSessionsLeavesRoomForRawcallsWhileUploadsWait(t *testing.T) {
 	proxytest.RequireSessionSources(t)
 	e := newEnv(t)
-	e.sandbox.SeedHandshake(proxytest.Handshake{SpoolQuotaBytes: 8 << 20, FlushBytes: 1 << 20})
+	e.sandbox.SeedHandshake(proxytest.Handshake{SpoolQuotaBytes: 1 << 20, FlushBytes: 128 << 10})
 	upstream := fakeupstream.New(t)
 	root := t.TempDir()
 	hash := proxytest.ProjectIDHash(root)
@@ -133,7 +133,7 @@ func TestAFirstReadOfEarlierSessionsLeavesRoomForRawcallsWhileUploadsWait(t *tes
 		t.Fatal("every session file was read to its end, want more of them than the spool takes while uploads wait")
 	}
 
-	body := []byte(strings.Repeat("r", 16<<10))
+	body := []byte(strings.Repeat("r", 2<<10))
 	for i := range rawcalls {
 		e.exchange(upstream, fmt.Sprintf("msg_fake_%03d", i), body)
 	}
