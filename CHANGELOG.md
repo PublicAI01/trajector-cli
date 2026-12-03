@@ -57,6 +57,15 @@ All notable changes to trajector are documented here. The format follows
   did not run for a day in between. Before, such a file waited until a
   Claude Code hook named its session again or `trajector doctor` ran,
   and the lines of a session that was over could stay unread.
+- An enabled project whose injection was removed from its settings by
+  hand has its session files read also when the proxy is not running.
+  Before, they were read only through the proxy, so a read that
+  `trajector doctor` or a hook asked for while the proxy was down did
+  nothing. `trajector doctor` now says that such a project is still
+  enabled and its session files may still be read and uploaded.
+- `trajector status` and the diagnostic bundle count each enabled
+  project once. A project that had been disabled was still counted, and
+  one enabled again after a disable was counted twice.
 
 ### Changed
 
