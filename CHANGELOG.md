@@ -45,6 +45,13 @@ All notable changes to trajector are documented here. The format follows
   the line numbers in a file that a tool read, could be masked as one
   phone number, and the line break between them was lost. Digits with
   a tab between them are no longer masked as a phone number either.
+- Reading session files stops when the spool is three quarters full
+  and leaves the rest of it to the calls the proxy records; git
+  observations wait the same way. Before, a first read of many earlier
+  sessions could fill the spool, and the calls made during that time
+  were not recorded. The lines of a session file that are not read then
+  stay in the file, and a later reading takes them when the spool has
+  room.
 
 ### Changed
 
