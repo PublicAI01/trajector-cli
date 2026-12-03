@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -223,4 +224,45 @@ func TestFilesAFullSpoolLeftUnreadAreReadOnceItHasRoom(t *testing.T) {
 		h.makeRoom()
 		h.wantEveryFileReadAndSentOnce(15 * time.Second)
 	})
+}
+
+func TestASweepReadsNoFurtherFileOfAProjectOnceTheSpoolHadNoRoomForOne(t *testing.T) {
+	proxytest.RequireSessionSources(t)
+	e := newEnv(t)
+	e.sandbox.SeedHandshake(proxytest.Handshake{SpoolQuotaBytes: 8 << 20, FlushBytes: 1 << 20})
+	e.service.StubFunc("POST", "/v1/batches", func(fakeplatform.Request) fakeplatform.Response {
+		return fakeplatform.Response{Status: http.StatusServiceUnavailable}
+	})
+	hash := e.enabledProject()
+	tooLarge := e.sessionFile(hash, "a.jsonl", sizedSession(0, 7<<20))
+	fits := e.sessionFile(hash, "b.jsonl", sessionLine)
+	last := e.sessionFile(hash, "c.jsonl", sessionLine)
+	named := time.Now().Add(-10 * time.Minute)
+	for _, path := range []string{tooLarge, fits, last} {
+		if err := e.registry().Warm(hash, path, 0, named); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	served := e.serve(io.Discard, io.Discard)
+	e.waitHealthy()
+	defer e.stopServed(served)
+
+	if !eventually(t, 10*time.Second, func() bool { return e.entry(hash, last).QuietFor(time.Now()) < time.Minute }) {
+		t.Fatalf("last file = %+v, want named again by the sweep on the way in", e.entry(hash, last))
+	}
+	if f := e.entry(hash, tooLarge); f.Offset != 0 {
+		t.Fatalf("file larger than the room left = %+v, want it unread", f)
+	}
+	if f := e.entry(hash, fits); f.Offset != 0 || f.QuietFor(time.Now()) >= time.Minute {
+		t.Errorf("file that fits the room left = %+v, want it named again and left unread once the spool had no room for an earlier file", f)
+	}
+}
+
+func sizedSession(i, size int) string {
+	var b strings.Builder
+	for n := 0; b.Len() < size; n++ {
+		fmt.Fprintf(&b, `{"type":"assistant","message":{"id":"msg_fake_%d_%d","role":"assistant","content":[{"type":"text","text":"%s"}]}}`+"\n", i, n, strings.Repeat("fake filler text ", 50))
+	}
+	return b.String()
 }

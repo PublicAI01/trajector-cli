@@ -150,6 +150,11 @@ func (t *tailer) progress(ev apiproxy.Progress) bool {
 // whether it read any file and whether it cooled any; the flush that
 // makes due is the caller's.
 //
+// A reading that stops a project's run — no room in the spool, or
+// recording paused — would stop the next one too, so the sweep reads
+// no further file of that project this time. It still names and cools
+// the project's sessions as it would.
+//
 // onStart marks the sweep a proxy runs on its way in, which also reads
 // the cold entries that readLeftBehind picks out. Every look at a
 // project shares one listing of its registry: the entries readLeftBehind
@@ -171,17 +176,23 @@ func (t *tailer) sweep(onStart bool) (read, cooled bool) {
 			continue
 		}
 		files := contents.Files
-		if onStart && t.readLeftBehind(project, files, now) {
+		stopped := false
+		readOne := func(path string) {
+			if !stopped {
+				stopped = !t.reader.Read(project, []string{path})
+			}
+		}
+		if onStart && t.readLeftBehind(files, now, readOne) {
 			read = true
 		}
-		if contents.Unfinished != "" {
+		if contents.Unfinished != "" && !stopped {
 			paths := make([]string, 0, len(files))
 			for _, f := range files {
 				paths = append(paths, f.Path)
 			}
-			if t.reader.ReadEvery(project, paths, contents.Unfinished) {
-				read = true
-			}
+			through := t.reader.ReadEvery(project, paths, contents.Unfinished)
+			stopped = !through
+			read = read || through
 			if files, err = t.reader.Registry.Files(hash); err != nil {
 				continue
 			}
@@ -200,16 +211,16 @@ func (t *tailer) sweep(onStart bool) (read, cooled bool) {
 				attended = true
 				if grew {
 					t.touch(now)
-					t.reader.Read(project, []string{f.Path})
+					readOne(f.Path)
 					read = true
 				}
 			case grew:
 				t.touch(now)
 				_ = t.reader.Registry.Warm(hash, f.Path, 0, now)
-				t.reader.Read(project, []string{f.Path})
+				readOne(f.Path)
 				read = true
 			case f.QuietFor(now) >= coolGrace:
-				t.reader.Read(project, []string{f.Path})
+				readOne(f.Path)
 				_ = t.reader.Registry.Cool(hash, f.Path)
 				cooled = true
 			}
@@ -227,7 +238,7 @@ func (t *tailer) sweep(onStart bool) (read, cooled bool) {
 // owed. Every other cold file stays unread until a hook names it
 // again, or until its project is read through after a reading the
 // spool stopped.
-func (t *tailer) readLeftBehind(project sessionread.Project, files []follow.File, now time.Time) bool {
+func (t *tailer) readLeftBehind(files []follow.File, now time.Time, readOne func(path string)) bool {
 	read := false
 	for _, f := range files {
 		if !f.KeptFromEarlierBuilds() || f.Hot(now, t.alive) {
@@ -237,7 +248,7 @@ func (t *tailer) readLeftBehind(project sessionread.Project, files []follow.File
 		if err != nil || !f.LeftToRead(st) {
 			continue
 		}
-		t.reader.Read(project, []string{f.Path})
+		readOne(f.Path)
 		read = true
 	}
 	return read
