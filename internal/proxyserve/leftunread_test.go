@@ -109,6 +109,12 @@ func (h *heldReads) wantEveryFileReadAndSentOnce(within time.Duration) {
 	}) {
 		h.t.Fatalf("%d of %d session files a full spool left unread are still unread once the spool had room again", len(h.unread()), len(h.paths))
 	}
+	if !eventually(h.t, 5*time.Second, func() bool {
+		c, err := h.registry().Contents(h.hash)
+		return err == nil && c.Unfinished == ""
+	}) {
+		h.t.Error("the project still reads as unfinished after every file was read to its end")
+	}
 	h.got.mu.Lock()
 	defer h.got.mu.Unlock()
 	if len(h.got.segments) != len(h.paths) {

@@ -91,7 +91,8 @@ func (m *Machine) readEarlierSessions(ctx context.Context, st report.ProjectStat
 //   - it hands every registered entry of the project to one reader, and
 //     what the reader consumes is stored in the spool. A failure to read
 //     one file is left behind so the next file, and the next run, still
-//     make progress.
+//     make progress. A spool with no room stops the run, and the resident
+//     process reads the project through once it has room again.
 //   - it brings the resident process up on the way out, whatever the
 //     read did: it is the one flusher, and it drains whatever the spool
 //     holds — the records just written, and any a previous run left
@@ -125,11 +126,12 @@ func (m *Machine) ReadSessionFiles(ctx context.Context, projectDir string, strea
 		return
 	}
 	project := sessionread.Project{Token: st.Token, Hash: st.Hash, Root: st.Root, Shape: st.Shape}
+	registered := m.sessionFiles(st.Hash, migrateFirst)
 	var paths []string
-	for _, f := range m.sessionFiles(st.Hash, migrateFirst).Files {
+	for _, f := range registered.Files {
 		paths = append(paths, f.Path)
 	}
-	m.reader(sp).Read(project, paths)
+	m.reader(sp).ReadEvery(project, paths, registered.Unfinished)
 }
 
 // injectionValue names, for a record, what this client did with the

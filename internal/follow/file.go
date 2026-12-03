@@ -113,9 +113,10 @@ const hotWindow = 24 * time.Hour
 // Hot reports whether f is being written by a session right now, as
 // far as the registry can tell: the process the last hook reported is
 // alive, or a hook named the file within the last day. A cold file is
-// never observed between hooks; a hook naming it again makes it hot.
-// A file outside is never hot: a hook naming it has it read all the
-// same. alive answers whether a process id names a running process.
+// not watched for what its session writes; a hook naming it again
+// makes it hot. A file outside is never hot: a hook naming it has it
+// read all the same. alive answers whether a process id names a running
+// process.
 func (f File) Hot(now time.Time, alive func(pid int) bool) bool {
 	if f.Outside {
 		return false

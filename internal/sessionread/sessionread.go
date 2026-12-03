@@ -93,6 +93,20 @@ func (rd Reader) Read(p Project, paths []string) bool {
 	return true
 }
 
+// ReadEvery is Read for a caller that names every file p reads, as one
+// follow.Contents listed them; unfinished is that listing's mark. A
+// reading of them that goes to its end reads through what an earlier
+// reading stopped at for want of room, so it takes that mark away.
+func (rd Reader) ReadEvery(p Project, paths []string, unfinished string) bool {
+	if !rd.Read(p, paths) {
+		return false
+	}
+	if unfinished != "" {
+		_ = rd.Registry.ReadThrough(p.Hash, unfinished)
+	}
+	return true
+}
+
 // Stops reports whether the files of p hold, past their cursors,
 // anything after which no read may store: the finding that pauses
 // recording device-wide. It stores nothing, moves no cursor, and

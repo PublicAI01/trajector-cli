@@ -20,10 +20,11 @@ func (r *Registry) GiveWay(projectIDHash string, nearer []string) (removed int, 
 	if len(nearer) == 0 {
 		return 0, nil
 	}
-	_, entries, _, err := r.listAll(projectIDHash)
+	l, err := r.list(projectIDHash)
 	if err != nil {
 		return 0, err
 	}
+	entries := l.entries
 	left := map[string]string{}
 	var errs []error
 	for _, e := range entries {

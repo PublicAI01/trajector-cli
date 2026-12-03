@@ -96,12 +96,17 @@ and brings the proxy up on its way out. Claude Code is the listener;
 nothing here watches a file — the proxy only looks, every five minutes,
 at the files of sessions that are running (a live process, or a hook
 within the last day), for a hook that was disabled, a proxy that started
-late, or a session killed before its last hook. A cold file is never
-looked at until a hook names it again, with one exception: a proxy
+late, or a session killed before its last hook. A cold file is not
+looked at until a hook names it again, with two exceptions. A proxy
 that starts reads the agent files of workflow runs that still hold
-unread lines. A version released before those files were known never
+unread lines: a version released before those files were known never
 read them, and a session may have ended while such a version was the
-one running. Each read starts from where the last left off, and
+one running. And a reading of a project that stopped because the spool
+had no room marks the project, and the proxy then reads every file of
+that project, cold or not, at each of its five-minute looks, until one
+such reading goes to its end; the files it had not reached may belong
+to sessions that ended, or went quiet for a day, in the meantime. Each
+read starts from where the last left off, and
 notes where the segment it read ends before it stores the segment. A
 run that is killed, or fails, before it advances the cursor is followed
 by one that reads that same segment again, to the noted end and no

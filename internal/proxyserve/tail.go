@@ -17,8 +17,10 @@ import (
 // its own. Hooks are the main way a file gets read while a session
 // runs; the sweep covers a session whose hooks are disabled, a proxy
 // that started after the session did, and a session killed before its
-// last hook ran. Cold files are never looked at: a hook naming one is
-// what makes it hot again. Only tests change it.
+// last hook ran. A cold file is looked at in two cases only, both
+// stated at sweep: a project whose reading the spool stopped for want
+// of room, and the entries readLeftBehind picks out. Otherwise a hook
+// naming it is what makes it hot again. Only tests change it.
 var sweepInterval = 5 * time.Minute
 
 // coolGrace is how long a hot file with no running process behind it
@@ -138,14 +140,19 @@ func (t *tailer) progress(ev apiproxy.Progress) bool {
 
 // sweep looks at every hot file once: one that grew is read, one whose
 // process is gone and that has not grown for coolGrace is read to its
-// end and cooled. Cold files are not looked at. What the sweep learned
-// about running processes is what idle exit reads until the next sweep
-// or the next report. It reports whether it read any file and whether
-// it cooled any; the flush that makes due is the caller's.
+// end and cooled. A project whose reading the spool stopped for want
+// of room is first read through, every file of it whatever its heat,
+// as the one-shot reader reads a project: a file such a reading never
+// reached holds no trace of its own, and the session it belongs to may
+// have ended or gone quiet for a day since. Other cold files are not
+// looked at. What the sweep learned about running processes is what
+// idle exit reads until the next sweep or the next report. It reports
+// whether it read any file and whether it cooled any; the flush that
+// makes due is the caller's.
 //
 // onStart marks the sweep a proxy runs on its way in, which also reads
-// the cold entries that readLeftBehind picks out. Both looks at a
-// project share one listing of its registry: the entries readLeftBehind
+// the cold entries that readLeftBehind picks out. Every look at a
+// project shares one listing of its registry: the entries readLeftBehind
 // reads are cold, so reading them changes none of the hot ones.
 func (t *tailer) sweep(onStart bool) (read, cooled bool) {
 	now := t.reader.Now()
@@ -159,12 +166,25 @@ func (t *tailer) sweep(onStart bool) (read, cooled bool) {
 		if !ok {
 			continue
 		}
-		files, err := t.reader.Registry.Files(hash)
+		contents, err := t.reader.Registry.Contents(hash)
 		if err != nil {
 			continue
 		}
+		files := contents.Files
 		if onStart && t.readLeftBehind(project, files, now) {
 			read = true
+		}
+		if contents.Unfinished != "" {
+			paths := make([]string, 0, len(files))
+			for _, f := range files {
+				paths = append(paths, f.Path)
+			}
+			if t.reader.ReadEvery(project, paths, contents.Unfinished) {
+				read = true
+			}
+			if files, err = t.reader.Registry.Files(hash); err != nil {
+				continue
+			}
 		}
 		for _, f := range files {
 			if !f.Hot(now, t.alive) {
@@ -204,7 +224,9 @@ func (t *tailer) sweep(onStart bool) (read, cooled bool) {
 // reports whether it read any. A session that ended while an earlier
 // build was the resident process is cold, and that build never read
 // these entries, so the first sweep of this one is the read they are
-// owed. Every other cold file stays unread until a hook names it again.
+// owed. Every other cold file stays unread until a hook names it
+// again, or until its project is read through after a reading the
+// spool stopped.
 func (t *tailer) readLeftBehind(project sessionread.Project, files []follow.File, now time.Time) bool {
 	read := false
 	for _, f := range files {

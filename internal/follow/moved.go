@@ -36,10 +36,11 @@ func (r *Registry) movedEntries(projectIDHash string, paths []string) map[string
 		return moved
 	}
 	for _, project := range projects {
-		_, entries, _, err := r.listAll(project)
+		l, err := r.list(project)
 		if err != nil {
 			continue
 		}
+		entries := l.entries
 		for _, e := range entries {
 			name := cursorName(e.Path)
 			if !wanted[name] || moved[name].atItsPath {

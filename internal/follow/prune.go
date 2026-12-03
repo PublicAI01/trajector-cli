@@ -63,10 +63,11 @@ var beforePruneLock = func(string) {}
 // with ErrMigrationPending, as every reading of it is.
 func (r *Registry) Prune(projectIDHash string, now time.Time, alive func(pid int) bool) (removed int, err error) {
 	r.dropStaleCursors(now)
-	_, entries, _, err := r.listAll(projectIDHash)
+	l, err := r.list(projectIDHash)
 	if err != nil {
 		return 0, err
 	}
+	entries := l.entries
 	heats := map[string]heat{}
 	var held []*heldEntry
 	defer func() {

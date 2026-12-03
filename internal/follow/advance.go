@@ -206,6 +206,7 @@ func (rd Reader) roundHeld(held *heldEntry) (next, more bool) {
 		}
 		return false, false
 	case Held:
+		_ = rd.Registry.markUnfinished(rd.ProjectIDHash)
 		return false, false
 	case NotStored:
 		return true, false

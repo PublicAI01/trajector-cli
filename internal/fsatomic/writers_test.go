@@ -43,6 +43,10 @@ var plainWriteFiles = map[string]bool{
 	// migrated. The entry locks and bounds the earlier layout left
 	// beside the project file are read by nothing of this layout.
 	"internal/follow/migrate.go": true,
+	// Taking the unfinished mark away is an unlink: no mark is the state
+	// "no reading of the project was stopped", which its readers already
+	// read.
+	"internal/follow/unfinished.go": true,
 	// Rolling a project file back to "it did not exist" is an unlink.
 	// The other half of the same rollback, restoring content, goes
 	// through fsatomic.

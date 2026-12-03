@@ -10,6 +10,7 @@
 //	    <session-digest>.heat           when a hook last named the session
 //	    <session-digest>.told           the session was told recording stopped
 //	    <path-digest>.pending           a registration waiting for a migration
+//	    reading.unfinished              a reading the store stopped for want of room
 //	<dir>/cursors/                      cursors kept after their entries left
 //	    <cursor-digest>.json            one per session file
 //
@@ -71,6 +72,12 @@
 // is placed whole and never replaced, as an entry is, and the migration
 // makes an entry of it and removes it; an entry the earlier layout kept
 // for the same path wins over it.
+//
+// The unfinished mark holds a random token, written whole by every
+// reading of an entry that the store refuses for want of room. It
+// stays until a reading of every entry listed after the token was read
+// goes to its end; a later token outlives that reading, so an entry
+// registered and refused after the listing keeps the mark.
 //
 // A heat file is {"last_event":"<RFC 3339>","pid":<n>}, rewritten whole
 // when a hook or the resident process names the session, and no more
@@ -293,22 +300,29 @@ type Contents struct {
 	// Gaps is what the latest search for the project's earlier files left
 	// uncovered.
 	Gaps Gaps
+	// Unfinished is the token of the project's unfinished mark, read
+	// before Files were listed, and empty when the project has none. A
+	// mark says a reading of the project stopped because the store had
+	// no room, and that no reading of every file of the project has
+	// gone to its end since. Files such a reading never reached hold no
+	// trace of their own.
+	Unfinished string
 }
 
 // Contents reads projectIDHash's registry once. A project with no
 // registry has empty contents.
 func (r *Registry) Contents(projectIDHash string) (Contents, error) {
-	p, entries, unreadable, err := r.listAll(projectIDHash)
+	l, err := r.list(projectIDHash)
 	if err != nil {
 		return Contents{}, err
 	}
-	c := Contents{Files: make([]File, 0, len(entries)), Paths: make([]string, 0, len(entries)), Unreadable: unreadable}
-	if p.Gaps != nil {
-		c.Gaps = *p.Gaps
+	c := Contents{Files: make([]File, 0, len(l.entries)), Paths: make([]string, 0, len(l.entries)), Unreadable: l.unreadable, Unfinished: l.unfinished}
+	if l.project.Gaps != nil {
+		c.Gaps = *l.project.Gaps
 	}
-	sum := p.Signals
+	sum := l.project.Signals
 	heats := map[string]heat{}
-	for _, e := range entries {
+	for _, e := range l.entries {
 		c.Paths = append(c.Paths, e.Path)
 		if !e.readable() {
 			continue
@@ -473,11 +487,11 @@ func (r *Registry) dropMarksOfLeft(projectIDHash string, sessions map[string]str
 	if len(sessions) == 0 {
 		return nil
 	}
-	_, rest, _, err := r.listAll(projectIDHash)
+	l, err := r.list(projectIDHash)
 	if err != nil {
 		return err
 	}
-	for _, e := range rest {
+	for _, e := range l.entries {
 		delete(sessions, SessionOf(e.Path))
 	}
 	var errs []error
@@ -588,22 +602,34 @@ func (r *Registry) updateProject(projectIDHash string, create bool, change func(
 	})
 }
 
-// listAll is projectIDHash's project file and every entry of it,
-// ordered by path, and how many entry files could not be read. An
-// entry file that vanished since the directory was listed is passed
-// over.
-func (r *Registry) listAll(projectIDHash string) (p projectFile, entries []entryFile, unreadable int, err error) {
-	p, _, err = r.readProject(projectIDHash)
+// listing is one listing of a project's registry: its project file,
+// every entry of it ordered by path, how many entry files could not be
+// read, and the token of its unfinished mark, empty when it has none.
+type listing struct {
+	project    projectFile
+	entries    []entryFile
+	unreadable int
+	unfinished string
+}
+
+// list reads projectIDHash's registry. The unfinished mark is read
+// before the directory is listed: a reading of the entries listed then
+// covers every entry whose refusal wrote that token. An entry file that
+// vanished since the directory was listed is passed over.
+func (r *Registry) list(projectIDHash string) (listing, error) {
+	unfinished, _ := r.unfinishedMark(projectIDHash)
+	p, _, err := r.readProject(projectIDHash)
 	if err != nil {
-		return projectFile{}, nil, 0, err
+		return listing{}, err
 	}
+	l := listing{project: p, unfinished: unfinished}
 	dir := r.projectDir(projectIDHash)
 	names, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
-		return p, nil, 0, nil
+		return l, nil
 	}
 	if err != nil {
-		return projectFile{}, nil, 0, err
+		return listing{}, err
 	}
 	for _, name := range names {
 		if name.IsDir() || filepath.Ext(name.Name()) != jsonExt {
@@ -613,13 +639,13 @@ func (r *Registry) listAll(projectIDHash string) (p projectFile, entries []entry
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:
-			unreadable++
+			l.unreadable++
 		default:
-			entries = append(entries, e)
+			l.entries = append(l.entries, e)
 		}
 	}
-	slices.SortFunc(entries, func(a, b entryFile) int { return cmp.Compare(a.Path, b.Path) })
-	return p, entries, unreadable, nil
+	slices.SortFunc(l.entries, func(a, b entryFile) int { return cmp.Compare(a.Path, b.Path) })
+	return l, nil
 }
 
 // checkProjectIDHash refuses a hash that could name anything but one
