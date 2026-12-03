@@ -284,12 +284,13 @@ func (m *Machine) settleRegistriesApart(ctx context.Context) {
 	m.giveWay(grants)
 }
 
-// unregisterDisabled removes the registry of every project whose grants
-// are all revoked, as disable does, cursors kept. A disable stopped
-// between the two leaves the registry, and its entries keep every other
-// project from making one for their session files while no hook of its
-// own serves them. A project the routing table holds no grant of is
-// left alone, and so is every project when the table cannot be read.
+// unregisterDisabled removes the registry of every project that has a
+// revoked grant and no standing one, as disable does, cursors kept. A
+// disable stopped between the two leaves the registry, and its entries
+// keep every other project from making one for their session files
+// while no hook of its own serves them. A project the routing table
+// holds no grant of is left alone, and so is every project when the
+// table cannot be read.
 func (m *Machine) unregisterDisabled() {
 	grants, err := m.routes.All()
 	if err != nil {
@@ -302,7 +303,7 @@ func (m *Machine) unregisterDisabled() {
 		}
 	}
 	for _, g := range grants {
-		if !g.Revoked {
+		if g.Stands() {
 			delete(disabled, g.ProjectIDHash)
 		}
 	}
@@ -351,11 +352,11 @@ func below(root string, grants []routing.Grant) []routing.Grant {
 // enabledGrants is the grant of every enabled project, and none when
 // the routing table cannot be read.
 func (m *Machine) enabledGrants() []routing.Grant {
-	grants, err := m.routes.All()
+	grants, err := m.routes.Standing()
 	if err != nil {
 		return nil
 	}
-	return slices.DeleteFunc(grants, func(g routing.Grant) bool { return g.Revoked })
+	return grants
 }
 
 // FinishUpgrade is what this build does once an older build has

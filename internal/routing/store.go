@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/PublicAI01/trajector-cli/internal/consent"
@@ -79,6 +80,13 @@ type Grant struct {
 	// the files a project already had are not collected.
 	EarlierSkipped bool
 }
+
+// Stands reports whether g is a grant its project's session files are
+// read under. A revoked grant is no grant, and one that names no root
+// covers no directory. It is the one answer to whether a project's
+// session files may be read now, for every reader of them; what a read
+// may store is then Records' to say.
+func (g Grant) Stands() bool { return !g.Revoked && g.RootPath != "" }
 
 // GrantedAtTime is when the project was enabled. A record that does
 // not hold the time in the layout the table writes holds no time at
@@ -368,7 +376,7 @@ func (s *Store) nearest(dir string, revoked bool) (Grant, bool, error) {
 	var nearest Grant
 	found := false
 	for _, g := range grants {
-		if (g.Revoked && !revoked) || g.RootPath == "" {
+		if g.RootPath == "" || (!revoked && !g.Stands()) {
 			continue
 		}
 		if _, inside := consent.ProjectPosition(g.RootPath, dir); !inside {
@@ -385,16 +393,35 @@ func (s *Store) nearest(dir string, revoked bool) (Grant, bool, error) {
 
 // Active returns the standing grant for rootPath.
 func (s *Store) Active(rootPath string) (Grant, bool, error) {
-	grants, err := s.All()
+	return s.standingWhere(func(g Grant) bool { return g.RootPath == rootPath })
+}
+
+// StandingFor returns the standing grant of the project projectIDHash
+// names.
+func (s *Store) StandingFor(projectIDHash string) (Grant, bool, error) {
+	return s.standingWhere(func(g Grant) bool { return g.ProjectIDHash == projectIDHash })
+}
+
+func (s *Store) standingWhere(match func(Grant) bool) (Grant, bool, error) {
+	grants, err := s.Standing()
 	if err != nil {
 		return Grant{}, false, err
 	}
 	for _, g := range grants {
-		if g.RootPath == rootPath && !g.Revoked {
+		if match(g) {
 			return g, true, nil
 		}
 	}
 	return Grant{}, false, nil
+}
+
+// Standing returns every standing grant.
+func (s *Store) Standing() ([]Grant, error) {
+	grants, err := s.All()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(grants, func(g Grant) bool { return !g.Stands() }), nil
 }
 
 // All returns every grant, revoked ones included, so callers like

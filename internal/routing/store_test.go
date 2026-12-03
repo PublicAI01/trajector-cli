@@ -247,6 +247,40 @@ func TestNearestEverIsTheRootClosestAtOrAboveTheDirectoryRevokedOrNot(t *testing
 	}
 }
 
+func TestStandingGrantsAreTheOnesNotRevokedThatNameARoot(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	standing := filepath.Join(base, "standing")
+	revoked := filepath.Join(base, "revoked")
+	store, _ := openStore(t)
+	grant(t, store, "tok-standing", standing)
+	grant(t, store, "tok-revoked", revoked)
+	grant(t, store, "tok-rootless", "")
+	if err := store.Revoke(revoked, "2026-08-02T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := store.Standing()
+	if err != nil || len(all) != 1 || all[0].Token != "tok-standing" {
+		t.Errorf("Standing() = %+v, %v; want tok-standing alone", all, err)
+	}
+	for _, tc := range []struct {
+		hash, want string
+	}{
+		{"hash-tok-standing", "tok-standing"},
+		{"hash-tok-revoked", ""},
+		{"hash-tok-rootless", ""},
+		{"hash-unknown", ""},
+	} {
+		g, ok, err := store.StandingFor(tc.hash)
+		if err != nil || ok != (tc.want != "") || g.Token != tc.want {
+			t.Errorf("StandingFor(%s) = %q, %v, %v; want %q", tc.hash, g.Token, ok, err, tc.want)
+		}
+	}
+}
+
 func TestPauseSuspendsEveryRouteAndMatchingResumeLifts(t *testing.T) {
 	store, table := openStore(t)
 	grant(t, store, "tok-a", "/home/dev/a")

@@ -180,16 +180,11 @@ func (m *Machine) sessionEntry(st report.ProjectStatus, hook HookInput) (hash, r
 	if hash == st.Hash {
 		return hash, st.Root, path, true
 	}
-	grants, err := m.routes.All()
-	if err != nil {
+	g, ok, err := m.routes.StandingFor(hash)
+	if err != nil || !ok {
 		return "", "", "", false
 	}
-	for _, g := range grants {
-		if g.ProjectIDHash == hash && !g.Revoked {
-			return hash, g.RootPath, path, true
-		}
-	}
-	return "", "", "", false
+	return hash, g.RootPath, path, true
 }
 
 // leaveMigrationToReader starts the one-shot reader for the project at

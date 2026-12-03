@@ -290,7 +290,7 @@ func (m *Machine) doctorProject(ctx context.Context, f *report.Findings, dir str
 // be read lists none: the device's part already reports the table, and
 // no project's part could be checked against it.
 func (m *Machine) grantedRoots() ([]string, error) {
-	grants, err := m.routes.All()
+	grants, err := m.routes.Standing()
 	if _, ok := errors.AsType[*routing.UnreadableError](err); ok {
 		return nil, nil
 	}
@@ -299,9 +299,7 @@ func (m *Machine) grantedRoots() ([]string, error) {
 	}
 	roots := map[string]bool{}
 	for _, g := range grants {
-		if !g.Revoked && g.RootPath != "" {
-			roots[g.RootPath] = true
-		}
+		roots[g.RootPath] = true
 	}
 	return slices.Sorted(maps.Keys(roots)), nil
 }
@@ -331,7 +329,7 @@ func (m *Machine) resumeAfterCleanRescan() (bool, error) {
 	if err != nil || reason != routing.PauseRedactionDrift {
 		return false, err
 	}
-	grants, err := m.routes.All()
+	grants, err := m.routes.Standing()
 	if err != nil {
 		return false, err
 	}
@@ -342,7 +340,7 @@ func (m *Machine) resumeAfterCleanRescan() (bool, error) {
 	reader := m.reader(sp)
 	now := m.deps.Now()
 	for _, g := range grants {
-		if !g.Revoked && m.stillStops(reader, g, now) {
+		if m.stillStops(reader, g, now) {
 			return false, nil
 		}
 	}
