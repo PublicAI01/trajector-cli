@@ -71,6 +71,35 @@ func TestPII_PhoneDetection(t *testing.T) {
 	}
 }
 
+func TestPII_PhoneDoesNotSpanLines(t *testing.T) {
+	assertFieldRedactionCases(t, []stringRedactionCase{
+		{name: "newline", input: "555\n123\n4567", want: "555\n123\n4567"},
+		{name: "crlf", input: "555\r\n123\r\n4567", want: "555\r\n123\r\n4567"},
+		{name: "carriage return", input: "555\r123\r4567", want: "555\r123\r4567"},
+		{name: "dash then newline", input: "555-123\n4567", want: "555-123\n4567"},
+		{name: "crlf after area code", input: "(555)\r\n123-4567", want: "(555)\r\n123-4567"},
+		{name: "intl prefix then newline", input: "+1\n555\n123\n4567", want: "+1\n555\n123\n4567"},
+		{name: "phone on its own line", input: "1\n555 123 4567\n", want: "1\n[REDACTED_PHONE]\n"},
+		{name: "phone on its own crlf line", input: "1\r\n555-123-4567\r\n", want: "1\r\n[REDACTED_PHONE]\r\n"},
+	})
+}
+
+func TestPII_LineNumberedToolResultKeepsItsLines(t *testing.T) {
+	assertFieldRedactionCases(t, []stringRedactionCase{
+		{
+			name:  "numbers at the end of a line and after the next line number",
+			input: "167\t4096 2048 1024\n168\t8192 4096 2048\n169\t1000 0500 0250\n",
+			want:  "167\t4096 2048 1024\n168\t8192 4096 2048\n169\t1000 0500 0250\n",
+		},
+		{
+			name:  "phone after a line number",
+			input: "168\tcall 555-123-4567\n169\t555 123 4567\n",
+			want:  "168\tcall [REDACTED_PHONE]\n169\t[REDACTED_PHONE]\n",
+		},
+		{name: "line number then digits", input: "169\t555 1234", want: "169\t555 1234"},
+	})
+}
+
 func TestPII_MultipleEmails(t *testing.T) {
 	got := redactedField(t, "a@b.com and c@d.org")
 	want := "[REDACTED_EMAIL] and [REDACTED_EMAIL]"

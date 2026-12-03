@@ -40,6 +40,11 @@ All notable changes to trajector are documented here. The format follows
   directory were recorded too. On that first read, the lines before the
   first move are recorded only when they were all written in the
   project, also when that move leaves the project.
+- A phone number is masked only when all of it is on one line. Before,
+  digits at the end of one line and at the start of the next, such as
+  the line numbers in a file that a tool read, could be masked as one
+  phone number, and the line break between them was lost. Digits with
+  a tab between them are no longer masked as a phone number either.
 
 ### Changed
 

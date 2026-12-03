@@ -64,15 +64,19 @@ var (
 	emailRegex = regexp.MustCompile(`\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b`)
 	// phoneRegex uses three branches to avoid false-positives on dotted-decimal
 	// strings like version numbers (1.234.567.8901) and IPs (192.168.001.0001).
-	// Dots are only allowed as separators when preceded by +1 (unambiguous intl prefix).
-	// Without +1, only dashes and spaces are accepted as separators.
+	// Dots separate every part only after +1 (unambiguous intl prefix).
+	// Without +1, dashes and spaces separate; a dot is taken only before
+	// the last four digits of a number with a parenthesized area code.
+	// A tab or a line break never separates: the digits that end one line
+	// and the line number that starts the next, or a line number and the
+	// text after its tab, are not one phone number.
 	phoneRegex = regexp.MustCompile(
 		`(?:` +
-			`\+1[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}` + // +1 intl prefix: any separator
+			`\+1[-. ]?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}` + // +1 intl prefix: dash, dot or space
 			`|` +
-			`(?:1[-\s])?\(\d{3}\)\s?\d{3}[-.\s]?\d{4}` + // parenthesized area code
+			`(?:1[- ])?\(\d{3}\) ?\d{3}[-. ]?\d{4}` + // parenthesized area code
 			`|` +
-			`(?:1[-\s])?\d{3}[-\s]\d{3}[-\s]\d{4}` + // bare digits: dash/space only
+			`(?:1[- ])?\d{3}[- ]\d{3}[- ]\d{4}` + // bare digits: dash/space only
 			`)`,
 	)
 )
