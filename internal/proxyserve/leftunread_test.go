@@ -266,3 +266,45 @@ func sizedSession(i, size int) string {
 	}
 	return b.String()
 }
+
+func TestASweepThatReadsAProjectThroughCoolsTheQuietSessionsItRead(t *testing.T) {
+	h := newHeldReads(t, 80)
+	h.nameSessions(time.Now())
+	if h.readWithNoResidentProcess() {
+		t.Fatal("a reading of every session file went to its end, want it stopped by the full spool")
+	}
+	h.sandbox.SeedHandshake(proxytest.Handshake{SpoolQuotaBytes: 64 << 20, FlushBytes: 128 << 10})
+	h.nameSessions(time.Now().Add(-11 * time.Minute))
+
+	served := h.serve(io.Discard, io.Discard)
+	h.waitHealthy()
+	defer h.stopServed(served)
+
+	if !eventually(t, 10*time.Second, func() bool {
+		c, err := h.registry().Contents(h.hash)
+		return err == nil && c.Unfinished == "" && len(h.unread()) == 0
+	}) {
+		t.Fatalf("%d session files unread after the sweep on the way in, want the project read through", len(h.unread()))
+	}
+	if !eventually(t, 5*time.Second, func() bool {
+		files, err := h.registry().Files(h.hash)
+		if err != nil {
+			return false
+		}
+		for _, f := range files {
+			if f.Hot(time.Now(), follow.ProcessAlive) {
+				return false
+			}
+		}
+		return true
+	}) {
+		files, _ := h.registry().Files(h.hash)
+		hot := 0
+		for _, f := range files {
+			if f.Hot(time.Now(), follow.ProcessAlive) {
+				hot++
+			}
+		}
+		t.Errorf("%d of %d session files quiet for longer than the grace are still hot after the sweep read them through, want them cooled", hot, len(files))
+	}
+}
