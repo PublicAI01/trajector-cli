@@ -4,6 +4,13 @@ All notable changes to trajector are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Built with Go 1.27.5, which fixes security issues in the standard
+  library.
+
 ## [0.8.1] - 2026-12-03
 
 ### Fixed
