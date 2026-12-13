@@ -253,6 +253,60 @@ func TestEnsureReplacesAStrictlyOlderReleaseViaDrain(t *testing.T) {
 	}
 }
 
+func TestEnsureTakesOverAnOlderProxyTooBusyForAMomentToAcceptAConnection(t *testing.T) {
+	const token = "feedfacefeedfacefeedfacefeedface"
+	older := proxytest.StartImposter(t, proxytest.Health{Service: apiproxy.ServiceName, Version: "0.0.9"})
+	p, layout := supervised(t, older.Addr(), "1.0.0")
+	proxytest.PublishAdminToken(t, layout, older.Addr(), token)
+	older.ProveAfter(0, token)
+	older.AfterDrain(older.ReleasePort)
+	time.AfterFunc(500*time.Millisecond, older.StallAccepting(t))
+
+	if err := p.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure = %v, want the older proxy taken over once it accepts again", err)
+	}
+	if v := p.Observe(t.Context()); v.Holder != proxylife.HolderOurs || v.Health.Version != "1.0.0" {
+		t.Errorf("after Ensure: holder=%v health=%+v, want version 1.0.0 serving", v.Holder, v.Health)
+	}
+	if p.CannotStart() {
+		t.Error("CannotStart = true after a takeover that got the port")
+	}
+}
+
+func TestEnsureWaitsForTheBindWhileAnOlderProxyStopsAcceptingOnItsWayOut(t *testing.T) {
+	const token = "feedfacefeedfacefeedfacefeedface"
+	older := proxytest.StartImposter(t, proxytest.Health{Service: apiproxy.ServiceName, Version: "0.0.9"})
+	p, layout := supervised(t, older.Addr(), "1.0.0")
+	proxytest.PublishAdminToken(t, layout, older.Addr(), token)
+	older.ProveAfter(0, token)
+	exited := make(chan struct{})
+	older.AfterDrain(func() {
+		defer close(exited)
+		resume := older.StallAccepting(t)
+		time.Sleep(6 * time.Second)
+		resume()
+		time.Sleep(2 * time.Second)
+		older.ReleasePort()
+	})
+	t.Cleanup(func() {
+		select {
+		case <-exited:
+		case <-time.After(15 * time.Second):
+			t.Error("the older proxy was never asked to drain")
+		}
+	})
+
+	if err := p.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure = %v, want the port taken once the older proxy let it go", err)
+	}
+	if v := p.Observe(t.Context()); v.Holder != proxylife.HolderOurs || v.Health.Version != "1.0.0" {
+		t.Errorf("after Ensure: holder=%v health=%+v, want version 1.0.0 serving", v.Holder, v.Health)
+	}
+	if p.CannotStart() {
+		t.Error("CannotStart = true after a takeover that got the port")
+	}
+}
+
 // takenOverByASibling is an older proxy whose port, from the moment it
 // accepts a drain, is held by a proxy of version sibling: what a caller
 // sees when a concurrent caller wins the takeover. The sibling has a
@@ -1178,6 +1232,41 @@ func TestStopWaitsOutASiblingStillPublishingItsAdminToken(t *testing.T) {
 	}
 	if !im.Saw(http.MethodPost, apiproxy.DrainPath) {
 		t.Error("no drain reached a holder that proved itself a moment later")
+	}
+}
+
+func TestStopGoneStopsAProxyOfOursTooBusyForAMomentToAcceptAConnection(t *testing.T) {
+	layout := proxytest.SandboxLayout(t, t.TempDir())
+	const token = "feedfacefeedfacefeedfacefeedface"
+	im := proxytest.StartImposter(t, proxytest.Health{Service: apiproxy.ServiceName, Version: "1.2.3"})
+	proxytest.PublishAdminToken(t, layout, im.Addr(), token)
+	im.ProveAfter(0, token)
+	im.AfterDrain(im.ReleasePort)
+	p := proxylife.For(layout, "1.2.3", "unused", im.Addr(), nil)
+	time.AfterFunc(500*time.Millisecond, im.StallAccepting(t))
+
+	if err := p.StopGone(t.Context()); err != nil {
+		t.Errorf("StopGone = %v, want the proxy stopped once it accepts again", err)
+	}
+	if !im.Saw(http.MethodPost, apiproxy.DrainPath) {
+		t.Error("no drain reached a proxy of ours that was only busy, so it was left running")
+	}
+}
+
+func TestStopGoneReturnsAtOnceWhenNobodyHoldsAPortThatMayNotBeBound(t *testing.T) {
+	const addr = "127.0.0.1:1"
+	probe, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr)
+	if err == nil {
+		probe.Close()
+		t.Skip("this environment allows binding low ports without privilege")
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Skipf("a low-port bind fails with %v here, not a permission refusal", err)
+	}
+	p := proxylife.For(proxytest.SandboxLayout(t, t.TempDir()), "1.2.3", "unused", addr, nil)
+
+	if err := p.StopGone(t.Context()); err != nil {
+		t.Errorf("StopGone = %v, want nil: there is no proxy to wait for", err)
 	}
 }
 

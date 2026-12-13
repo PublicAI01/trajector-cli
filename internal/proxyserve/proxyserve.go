@@ -327,9 +327,10 @@ func Serve(ctx context.Context, a Assembly, idle time.Duration, stdout, stderr i
 
 	l := a.Listener
 	if l == nil {
-		var bindErr error
-		if l, bindErr = (&net.ListenConfig{}).Listen(ctx, "tcp", a.Addr); bindErr != nil {
-			return lostBind(ctx, a, bindErr, stdout)
+		if l, err = bindOrDefer(ctx, a, stdout); errors.Is(err, errDeferred) {
+			return nil
+		} else if err != nil {
+			return err
 		}
 	}
 
@@ -350,24 +351,35 @@ func Serve(ctx context.Context, a Assembly, idle time.Duration, stdout, stderr i
 	return err
 }
 
-// lostBind answers a bind of a.Addr that failed. Losing the bind says
-// nothing about who won it: a sibling that won a moment ago may not
-// have published its admin token yet, so this verdict gets the same
-// settled grace Ensure acts on. And when nothing is listening at all,
-// the port was never contested — the bind failed for its own reason
+var errDeferred = errors.New("a proxy of ours holds the port")
+
+// bindOrDefer binds a.Addr, or answers a bind that failed. Losing the
+// bind says nothing about who won it: a sibling that won a moment ago
+// may not have published its admin token yet, so this verdict gets the
+// same settled grace Ensure acts on, and a proxy of ours, whatever its
+// version, is deferred to with errDeferred. A port that nobody holds is
+// bound once more: it was held only for a moment, as by another process
+// checking that it is free, or the bind fails for its own reason
 // (permissions, a broken network stack) and that error is the report,
 // not an occupancy verdict. A stop signal inside the grace must not end
 // the probes early: a cancelled probe reads as nothing listening.
-func lostBind(ctx context.Context, a Assembly, bindErr error, stdout io.Writer) error {
-	switch v := a.proxy().Settled(context.WithoutCancel(ctx)); v.Holder {
-	case proxylife.HolderOurs:
-		fmt.Fprintf(stdout, "proxy already running at %s (version %s)\n", a.Addr, v.Health.Version)
-		return nil
-	case proxylife.HolderForeign:
-		return v.Reason
-	default:
-		return fmt.Errorf("binding %s: %w", a.Addr, bindErr)
+func bindOrDefer(ctx context.Context, a Assembly, stdout io.Writer) (net.Listener, error) {
+	var bindErr error
+	for range 2 {
+		var l net.Listener
+		if l, bindErr = (&net.ListenConfig{}).Listen(ctx, "tcp", a.Addr); bindErr == nil {
+			return l, nil
+		}
+		switch v := a.proxy().Settled(context.WithoutCancel(ctx)); v.Holder {
+		case proxylife.HolderOurs:
+			fmt.Fprintf(stdout, "proxy already running at %s (version %s)\n", a.Addr, v.Health.Version)
+			return nil, errDeferred
+		case proxylife.HolderForeign:
+			return nil, v.Reason
+		case proxylife.HolderNone:
+		}
 	}
+	return nil, fmt.Errorf("binding %s: %w", a.Addr, bindErr)
 }
 
 // flushNudge is how a reader that may not upload asks the flush

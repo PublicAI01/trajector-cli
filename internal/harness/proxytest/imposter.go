@@ -18,7 +18,7 @@ import (
 // can assert that no credential ever reached it.
 type Imposter struct {
 	addr     string
-	listener net.Listener
+	listener *stallingListener
 
 	mu         sync.Mutex
 	body       []byte
@@ -47,7 +47,7 @@ func StartImposter(t *testing.T, health Health) *Imposter {
 	}
 	im := &Imposter{addr: l.Addr().String(), carried: map[net.Conn]bool{}}
 	im.AnswerAs(health)
-	im.listener = l
+	im.listener = newStallingListener(l)
 	srv := &http.Server{ConnState: im.noteConn, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		im.mu.Lock()
 		im.seen = append(im.seen, imposterRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
@@ -79,7 +79,7 @@ func StartImposter(t *testing.T, health Health) *Imposter {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(body)
 	})}
-	go srv.Serve(l)
+	go srv.Serve(im.listener)
 	t.Cleanup(func() { srv.Close() })
 	return im
 }

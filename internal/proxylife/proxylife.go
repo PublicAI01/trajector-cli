@@ -55,7 +55,9 @@ var ErrPortOccupied = errors.New("port occupied by a process that is not the tra
 
 // ErrPortSilent reports a port holder that accepts a connection and
 // then answers nothing within the time one management exchange is
-// given. It is held apart from ErrPortOccupied because what was
+// given, or that accepts no connection while the port is in use. A
+// proxy of ours too busy to accept looks the same for as long as it is
+// busy. It is held apart from ErrPortOccupied because what was
 // observed is different — a holder that said nothing at all, which a
 // forwarded port and a hung process both produce — while what it
 // costs the user is the same: the port is held by something this
@@ -443,7 +445,10 @@ func (p *Proxy) observe(ctx context.Context) (Verdict, string) {
 // HolderForeign with the reason the proof failed; the reason never
 // carries a token.
 func (p *Proxy) verify(ctx context.Context) (string, Holder, error) {
-	if !listening(ctx, p.addr, probeTimeout) {
+	if reached, held := p.reach(ctx); !reached {
+		if held != nil {
+			return "", HolderForeign, held
+		}
 		return "", HolderNone, nil
 	}
 
@@ -756,21 +761,48 @@ func (p *Proxy) noteReuse(holder string) {
 		time.Now().UTC().Format(time.RFC3339), p.version, holder, p.addr, ReuseReason)
 }
 
-// listening reports whether something accepts connections at addr. A
-// dial that fails for any reason is the answer no.
-func listening(ctx context.Context, addr string, timeout time.Duration) bool {
+// reach dials the port. A port that does not take the dial is held
+// all the same while it is in use, as by a holder too busy to accept,
+// and held is then that verdict; otherwise nobody holds it.
+func (p *Proxy) reach(ctx context.Context) (reached bool, held error) {
+	dialErr := dial(ctx, p.addr, probeTimeout)
+	if dialErr == nil {
+		return true, nil
+	}
+	if inUse := portInUse(ctx, p.addr); inUse != nil {
+		return false, &PortHeldError{Addr: p.addr, Why: ErrPortSilent, Observed: fmt.Sprintf("%v; %v", dialErr, inUse)}
+	}
+	return false, nil
+}
+
+func dial(ctx context.Context, addr string, timeout time.Duration) error {
 	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return false
+		return err
 	}
-	conn.Close()
-	return true
+	return conn.Close()
+}
+
+// portInUse is the bind error that shows addr held, or nil. A failed
+// dial does not show addr free: a holder too busy to accept fails it
+// while it still holds the port. A bind refused for another reason, as
+// for want of permission, shows no holder, and neither does one under a
+// cancelled ctx.
+func portInUse(ctx context.Context, addr string) error {
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err == nil {
+		l.Close()
+	}
+	if ctx.Err() == nil && addrInUse(err) {
+		return err
+	}
+	return nil
 }
 
 func (p *Proxy) waitPortFree(ctx context.Context, within time.Duration) error {
 	deadline := time.Now().Add(within)
 	for {
-		if !listening(ctx, p.addr, 100*time.Millisecond) {
+		if portInUse(ctx, p.addr) == nil {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -851,7 +883,7 @@ func (p *Proxy) waitHandover(ctx context.Context, within time.Duration) (winner 
 	looks, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	for {
-		if !listening(ctx, p.addr, 100*time.Millisecond) {
+		if portInUse(ctx, p.addr) == nil {
 			return Verdict{}, false, nil
 		}
 		if v := p.Observe(looks); v.Serving(p.version) {

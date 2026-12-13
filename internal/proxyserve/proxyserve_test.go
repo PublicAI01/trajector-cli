@@ -95,6 +95,20 @@ func TestServeDefersToASiblingStillPublishingItsToken(t *testing.T) {
 	}
 }
 
+func TestServeBindsAPortThatWasHeldOnlyForAMoment(t *testing.T) {
+	e := newEnv(t)
+	holder, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", e.assembly.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(300*time.Millisecond, func() { holder.Close() })
+
+	served := e.serve(io.Discard, io.Discard)
+	e.waitHealthy()
+	e.drain()
+	e.waitExit(served, 10*time.Second)
+}
+
 func TestServeReportsAnUncontestedBindFailureAsItsOwnCause(t *testing.T) {
 	e := newEnv(t)
 	e.assembly.Addr = "127.0.0.1:99999"

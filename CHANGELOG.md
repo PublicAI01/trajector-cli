@@ -8,6 +8,19 @@ All notable changes to trajector are documented here. The format follows
 
 ### Fixed
 
+- Taking over the proxy of an earlier version, as the first session
+  after an upgrade does, waits until that proxy has let the port go.
+  Before, one connection attempt that failed while the earlier proxy
+  was still uploading on its way out could start the new proxy too
+  early: it gave way to the earlier one, nothing served once that one
+  exited, the session was told to reinstall trajector, and its requests
+  failed until the next prompt started the proxy.
+- `trajector uninstall` stops the proxy when one connection attempt to
+  it fails while it still runs. Before, uninstall took the proxy for
+  stopped and left it running, and with `--delete-data` the proxy could
+  write data again after uninstall had deleted it. A session hook in
+  the same moment no longer starts a second proxy beside the running one
+  and reports that the proxy could not start.
 - Built with Go 1.27.5, which fixes security issues in the standard
   library.
 
