@@ -291,7 +291,11 @@ session with the oldest one waiting, oldest first, then of the next such
 session, until what it uploads reaches the size threshold. That size is
 taken after redaction and the rewrite below, because a call that repeats
 the images of its session is stored many times larger than it uploads.
-Each call is read, rewritten and let go before the next is read.
+A batch also ends at 30 MiB counted as if it had to carry each of its
+images once itself: sent again under another sign-in, it can no longer
+refer to what earlier batches carried, and it must still fit one
+request. Each call is read, rewritten and let go before the next is
+read.
 
 Image and document content is not text, so redaction cannot look into
 it. Before redaction, one pass that every kind of record goes through

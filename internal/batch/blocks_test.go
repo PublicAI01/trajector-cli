@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,6 +192,34 @@ func TestBuild_ThePayloadsAnAcknowledgedBatchCarriedAreReferredTo(t *testing.T) 
 		if !bytes.Contains([]byte(body), []byte(`"signature":"`+fakeSignature+`"`)) {
 			t.Fatal("a signature did not survive the rewrite byte for byte")
 		}
+	}
+}
+
+func TestBuild_CountsEachImageAnEarlierBatchCarriedOnceTowardsWhatItUploadsAlone(t *testing.T) {
+	const imageBytes = 64_000
+	for name, tc := range map[string]struct {
+		sessions []string
+		packed   int
+	}{
+		"one session repeats its image":      {sessions: []string{"a", "a", "a", "a", "a"}, packed: 5},
+		"each session has an image":          {sessions: []string{"a", "b", "c", "d", "e"}, packed: 2},
+		"a session returns after another":    {sessions: []string{"a", "b", "a", "c", "a"}, packed: 2},
+		"the second image is the last taken": {sessions: []string{"a", "a", "a", "b", "b"}, packed: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var in spool.Entries
+			for i, s := range tc.sessions {
+				in = append(in, callWithImage(t, fmt.Sprintf("req-%d", i), s, strings.Repeat(strings.ToUpper(s), imageBytes), buildTime.Add(time.Duration(i)*time.Second)))
+			}
+			sent := func(string, string) bool { return true }
+			b, _, err := batch.Build("batch-1", buildTime, "test", slices.Values(in), batch.Limits{Alone: 2 * imageBytes}, batch.Run{}, mediablock.Policy{Sent: sent})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(b.Packed) != tc.packed {
+				t.Errorf("packed %d record(s), want %d", len(b.Packed), tc.packed)
+			}
+		})
 	}
 }
 

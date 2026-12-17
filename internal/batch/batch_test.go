@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"reflect"
 	"slices"
@@ -84,7 +83,7 @@ func rawcalls(rcs ...spool.Entry) spool.Entries {
 
 // build packs all of in into one batch.
 func build(id string, createdAt time.Time, clientVersion string, in spool.Entries, run batch.Run, blocks mediablock.Policy) (batch.Batch, []batch.Refusal, error) {
-	return batch.Build(id, createdAt, clientVersion, slices.Values(in), math.MaxInt64, run, blocks)
+	return batch.Build(id, createdAt, clientVersion, slices.Values(in), batch.Limits{}, run, blocks)
 }
 
 func packedIDs(b batch.Batch) []string {
@@ -547,7 +546,7 @@ func TestBuildTakesNoRecordPastTheOneThatReachesTheLimit(t *testing.T) {
 				return
 			}
 		}
-	}, limit, batch.Run{}, mediablock.Policy{})
+	}, batch.Limits{Uploaded: limit}, batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatal(err)
 	}

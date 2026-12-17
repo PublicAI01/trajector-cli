@@ -114,11 +114,26 @@ type Refusal struct {
 // ID is the refused entry's spool id.
 func (r Refusal) ID() string { return r.Entry.ID }
 
-// Build takes records from in until what they upload reaches limit bytes,
-// and packs them into one batch. The size of a record is its size in
-// the stream before compression, with its image and document content
-// rewritten and its text masked, so the last record taken is the only
-// one that can pass the limit. Every entry passes through redaction
+// Limits is where Build stops taking records, in bytes of the stream
+// before compression. A limit of zero is none.
+type Limits struct {
+	// Uploaded limits what the batch uploads.
+	Uploaded int64
+	// Alone limits what the batch would upload if it could refer only to
+	// itself, as when it is sent again to a holder that has none of the
+	// payloads earlier batches carried.
+	Alone int64
+}
+
+func (l Limits) reached(uploaded, alone int64) bool {
+	return l.Uploaded > 0 && uploaded >= l.Uploaded || l.Alone > 0 && alone >= l.Alone
+}
+
+// Build takes records from in until they reach one of limits, and packs
+// them into one batch. The size of a record is its size in the stream
+// before compression, with its image and document content rewritten and
+// its text masked, so the last record taken is the only one that can
+// pass a limit. Every entry passes through redaction
 // before it is packed — nothing leaves this function unmasked — and the
 // stream is laid out for compression: rawcalls first, then segments and
 // snapshots, each kind grouped by its own session so records whose
@@ -144,7 +159,7 @@ func (r Refusal) ID() string { return r.Entry.ID }
 // value that an earlier rawcall carried, such as the conversation
 // history each request repeats, is not scanned again. The memo is
 // dropped when Build returns.
-func Build(id string, createdAt time.Time, clientVersion string, in iter.Seq[spool.Entry], limit int64, run Run, blocks mediablock.Policy) (Batch, []Refusal, error) {
+func Build(id string, createdAt time.Time, clientVersion string, in iter.Seq[spool.Entry], limits Limits, run Run, blocks mediablock.Policy) (Batch, []Refusal, error) {
 	if id == "" {
 		return Batch{}, nil, errors.New("batch: a batch needs an id")
 	}
@@ -190,7 +205,7 @@ func Build(id string, createdAt time.Time, clientVersion string, in iter.Seq[spo
 			later = append(later, p)
 			waiting += int64(len(e.Raw))
 		}
-		if size+waiting >= limit {
+		if uploaded := size + waiting; limits.reached(uploaded, uploaded+pass.ElsewhereBytes()) {
 			break
 		}
 	}

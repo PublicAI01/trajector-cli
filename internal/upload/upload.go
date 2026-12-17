@@ -15,7 +15,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -34,6 +33,10 @@ import (
 const (
 	defaultFlushBytes int64 = 10 << 20
 	defaultFlushAge         = 24 * time.Hour
+	// maxAloneBytes keeps a batch that has to carry every image itself
+	// small enough for one request, with room for the record that passes
+	// the limit.
+	maxAloneBytes int64 = 30 << 20
 	// The records read from session files leave on thresholds of their
 	// own, far below the ones for recorded calls: they describe a
 	// session still running, so they leave while it runs.
@@ -660,7 +663,7 @@ func (u *Uploader) flush(ctx context.Context, mode flushMode, deadline time.Time
 		if err != nil {
 			return res, fmt.Errorf("upload: %w", err)
 		}
-		found, err := u.send(ctx, token, l, inSendingOrder(waiting), flushBytes, &res, deadline)
+		found, err := u.send(ctx, token, l, inSendingOrder(waiting), batch.Limits{Uploaded: flushBytes, Alone: maxAloneBytes}, &res, deadline)
 		if err != nil {
 			return res, err
 		}
@@ -699,7 +702,7 @@ func (u *Uploader) resendPending(ctx context.Context, token string, res *Result,
 	}
 	wanted := l.ids()
 	waiting = slices.DeleteFunc(waiting, func(e spool.Entry) bool { return !wanted[e.ID] })
-	_, err = u.send(ctx, token, l, inSendingOrder(waiting), math.MaxInt64, res, deadline)
+	_, err = u.send(ctx, token, l, inSendingOrder(waiting), batch.Limits{}, res, deadline)
 	return err
 }
 
@@ -822,9 +825,9 @@ func (u *Uploader) run() batch.Run {
 // — except records the build itself refused, which move to the rejected
 // store so one unreadable file cannot stall every upload behind it.
 //
-// The batch takes records from waiting, in order, until what it uploads
-// reaches limit. found reports whether the spool still held any of them.
-func (u *Uploader) send(ctx context.Context, token string, l lease, waiting spool.Entries, limit int64, res *Result, deadline time.Time) (found bool, err error) {
+// The batch takes records from waiting, in order, until it reaches one
+// of limits. found reports whether the spool still held any of them.
+func (u *Uploader) send(ctx context.Context, token string, l lease, waiting spool.Entries, limits batch.Limits, res *Result, deadline time.Time) (found bool, err error) {
 	if !deadline.IsZero() && time.Until(deadline) <= 0 {
 		// Checked before the batch is built: building masks every record,
 		// which can take longer than the budget had left.
@@ -832,7 +835,7 @@ func (u *Uploader) send(ctx context.Context, token string, l lease, waiting spoo
 	}
 	holder := u.holder(token, LoadHandshake(u.deps.Dir).BlockRefsEpoch)
 	in := &intake{u: u, l: l, waiting: waiting}
-	b, refused, err := batch.Build(l.id(), u.deps.Now(), u.deps.Version, in.records, limit, u.run(), u.blockPolicy(holder))
+	b, refused, err := batch.Build(l.id(), u.deps.Now(), u.deps.Version, in.records, limits, u.run(), u.blockPolicy(holder))
 	if in.err != nil {
 		return in.found, fmt.Errorf("upload: reading the spool: %w", in.err)
 	}

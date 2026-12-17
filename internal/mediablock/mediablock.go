@@ -91,11 +91,14 @@ type Pass struct {
 	policy    Policy
 	carried   map[string]map[string]bool
 	originals []Original
+	// elsewhere are the payloads that only an earlier batch carried.
+	elsewhere      map[Original]bool
+	elsewhereBytes int64
 }
 
 // NewPass starts the rewrite of one batch under policy.
 func NewPass(policy Policy) *Pass {
-	return &Pass{policy: policy, carried: map[string]map[string]bool{}}
+	return &Pass{policy: policy, carried: map[string]map[string]bool{}, elsewhere: map[Original]bool{}}
 }
 
 // Rewritten is one record after the pass, and the payloads it still
@@ -104,6 +107,9 @@ type Rewritten struct {
 	Data      []byte
 	scope     string
 	originals []string
+	// elsewhere maps the digest of each payload the record refers to
+	// without carrying it to the payload's size.
+	elsewhere map[string]int
 }
 
 // Rewrite rewrites the payloads of one record. scope names the session
@@ -133,6 +139,12 @@ func (p *Pass) Rewrite(scope string, data []byte) Rewritten {
 		case b.readResult:
 		case b.exact && p.refers(scope, digest, kept):
 			edits = append(edits, b.reference(digest)...)
+			if !kept[digest] {
+				if out.elsewhere == nil {
+					out.elsewhere = map[string]int{}
+				}
+				out.elsewhere[digest] = len(b.payload)
+			}
 		default:
 			if !kept[digest] {
 				kept[digest] = true
@@ -184,6 +196,13 @@ func (p *Pass) refers(scope, digest string, kept map[string]bool) bool {
 // full may be referred to by the records packed after it. A record with
 // an empty scope adds nothing, since no reference can point at it.
 func (p *Pass) Keep(r Rewritten) {
+	for digest, size := range r.elsewhere {
+		o := Original{Scope: r.scope, Digest: digest}
+		if !p.carried[r.scope][digest] && !p.elsewhere[o] {
+			p.elsewhere[o] = true
+			p.elsewhereBytes += int64(size)
+		}
+	}
 	if r.scope == "" || len(r.originals) == 0 {
 		return
 	}
@@ -206,6 +225,11 @@ func (p *Pass) Keep(r Rewritten) {
 func (p *Pass) Originals() []Original {
 	return slices.Clone(p.originals)
 }
+
+// ElsewhereBytes is the size of the payloads that the kept records refer
+// to and none of them carries: what the batch would grow by if it could
+// refer only to itself.
+func (p *Pass) ElsewhereBytes() int64 { return p.elsewhereBytes }
 
 // span is the half-open byte range of one JSON token in a record.
 type span struct{ start, end int }
