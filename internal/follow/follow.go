@@ -157,7 +157,7 @@ var errCursorMoved = errors.New("follow: cursor moved since it was read")
 type Registry struct{ dir string }
 
 // Open prepares the registry rooted at dir without creating anything.
-// The directory is created, owner-only, by the first registration.
+// The directory is created, owner-only, by the first write to it.
 func Open(dir string) *Registry { return &Registry{dir: dir} }
 
 // projectFile is what the project file holds.
@@ -186,13 +186,13 @@ type projectFile struct {
 // the one that knows where it ran. When every path is registered
 // already, nothing is written. Each path must be absolute: it is the
 // entry's identity across processes with different working
-// directories. The first registration of a project creates its project
-// file. A project whose registry waits for its migration keeps each
-// path as a pending registration, which the migration makes an entry
-// of, and the registration is refused with ErrMigrationPending: nothing
-// here waits for a migration. A path whose cursor is in an entry another
-// holds is left unregistered, for the next registration of it. A path of
-// a session file that has an entry in any project, whose file is still
+// directories. A project without a project file gets one. A project
+// whose registry waits for its migration keeps each path as a pending
+// registration, which the migration makes an entry of, and the
+// registration is refused with ErrMigrationPending: nothing here waits
+// for a migration. A path whose cursor is in an entry another holds is
+// left unregistered, for the next registration of it. A path of a
+// session file that has an entry in any project, whose file is still
 // at its path, is left unregistered: a session file has one entry.
 func (r *Registry) RegisterAll(projectIDHash string, paths []string, subpath string) error {
 	for _, path := range paths {

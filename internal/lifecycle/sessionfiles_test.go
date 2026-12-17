@@ -55,14 +55,22 @@ func TestSessionEndedRegistersTheSessionFileItWasToldAbout(t *testing.T) {
 		// path is the session path the hook is told about; %s stands
 		// for the default session files root, %c for the one under
 		// configDir.
-		path string
-		want bool
+		path      string
+		unwritten bool
+		want      bool
 	}{
 		{
 			name:    "session file under the projects directory",
 			enabled: true,
 			path:    "%s/" + sessionFile,
 			want:    true,
+		},
+		{
+			name:      "session file not written yet",
+			enabled:   true,
+			path:      "%s/" + sessionFile,
+			unwritten: true,
+			want:      false,
 		},
 		{
 			name:    "project not enabled",
@@ -152,6 +160,15 @@ func TestSessionEndedRegistersTheSessionFileItWasToldAbout(t *testing.T) {
 				configRoot = filepath.Join(dir, "projects")
 			}
 			path := strings.NewReplacer("%s", e.sessionFilesRoot(), "%c", configRoot).Replace(tt.path)
+			if strings.HasPrefix(tt.path, "%") && !tt.unwritten {
+				file := filepath.Clean(path)
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			e.machine().SessionEnded(t.Context(), e.project, lifecycle.HookInput{SessionPath: path})
 
@@ -199,7 +216,7 @@ func TestSessionEndedLeavesAProjectUnderTheWSLMountAlone(t *testing.T) {
 	e := newEnv(t)
 	root := "/mnt/c/work/sample"
 	e.enableRoot(root)
-	path := filepath.Join(e.sessionFilesRoot(), "-mnt-c-work-sample", "0f1e2d3c.jsonl")
+	path := e.putSessionFile("-mnt-c-work-sample/0f1e2d3c.jsonl", "")
 
 	e.machine().SessionEnded(t.Context(), root, lifecycle.HookInput{SessionPath: path})
 

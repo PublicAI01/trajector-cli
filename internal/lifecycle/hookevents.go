@@ -6,6 +6,7 @@ import (
 
 	"github.com/PublicAI01/trajector-cli/internal/claudesettings"
 	"github.com/PublicAI01/trajector-cli/internal/consent"
+	"github.com/PublicAI01/trajector-cli/internal/follow"
 	"github.com/PublicAI01/trajector-cli/internal/report"
 )
 
@@ -205,7 +206,9 @@ func (m *Machine) followAndObserve(ctx context.Context, dir string, hook HookInp
 // with no standing grant is never told: what it hears about the device
 // would not change its own answer. A routing table that cannot be read
 // leaves the grant unknown, and the session is told: its hook runs, so
-// it was enabled, and nothing of it is recorded.
+// it was enabled, and nothing of it is recorded. A session whose file
+// Claude Code has not written yet has no entry, and is told as a session
+// of dir's project.
 //
 // Everything about it fails silent. A session must not be blocked by
 // the attempt to tell it something, and a device whose registry cannot
@@ -223,7 +226,11 @@ func (m *Machine) tellSession(dir string, hook HookInput) bool {
 	}
 	hash, _, path, ok := m.sessionEntry(st, hook)
 	if !ok {
-		return false
+		hash = st.Hash
+		path, ok = m.sessionPath(hook)
+		if written, err := follow.StatFile(path); !ok || err != nil || written.Exists || !followsSessions(st) {
+			return false
+		}
 	}
 	first, err := m.registry.Tell(hash, path)
 	return err == nil && first

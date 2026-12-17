@@ -21,6 +21,12 @@ All notable changes to trajector are documented here. The format follows
   write data again after uninstall had deleted it. A session hook in
   the same moment no longer starts a second proxy beside the running one
   and reports that the proxy could not start.
+- A session whose directory is enabled after the session started, and
+  before Claude Code wrote the session file, is read for the project of
+  that directory only, from its first line. Before, the file could be
+  read and uploaded twice, also for the enabled project above that
+  directory, or the lines written until the next Claude Code hook could
+  be skipped.
 - Built with Go 1.27.5, which fixes security issues in the standard
   library.
 

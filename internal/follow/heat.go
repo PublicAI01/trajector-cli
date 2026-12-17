@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/PublicAI01/trajector-cli/internal/fsatomic"
+	"github.com/PublicAI01/trajector-cli/internal/userdirs"
 )
 
 const (
@@ -118,9 +119,16 @@ func (r *Registry) Cool(projectIDHash, path string) error {
 // device stopped recording, and reports whether this call is the one
 // that recorded it. A session already told is answered false, so the
 // caller says nothing a second time: a session is told once however
-// many of its files exist. A path that is not registered is refused.
+// many of its files exist. The path need not be registered: a session is
+// told at its start, before its file is written.
 func (r *Registry) Tell(projectIDHash, path string) (first bool, err error) {
-	if err := r.registered(projectIDHash, path); err != nil {
+	if err := checkProjectIDHash(projectIDHash); err != nil {
+		return false, err
+	}
+	if err := r.ensureProject(projectIDHash); err != nil {
+		return false, err
+	}
+	if err := userdirs.EnsureOwnerDir(r.projectDir(projectIDHash)); err != nil {
 		return false, err
 	}
 	return r.tell(projectIDHash, path)

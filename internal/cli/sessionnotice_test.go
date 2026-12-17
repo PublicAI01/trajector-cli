@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -47,6 +48,23 @@ func TestHook_SessionStartTellsAStoppedDeviceAsAMessageForTheUser(t *testing.T) 
 		t.Errorf("message = %q, want %q", got, nothingRecorded)
 	}
 	assertSilentSuccess(t, h.InProjectInput(h.input(main), "hook", "ensure-proxy"))
+}
+
+func TestHook_SessionStartTellsAStoppedDeviceOnceBeforeTheSessionFileIsWritten(t *testing.T) {
+	h := newHookEnv(t)
+	h.enabled()
+	main := h.sessionFile("-work-sample/0f1e2d3c.jsonl")
+	if err := os.Remove(main); err != nil {
+		t.Fatal(err)
+	}
+	h.Sandbox().Pause(proxytest.PauseSignedOut)
+
+	if got := toldUser(t, h.InProjectInput(h.input(main), "hook", "ensure-proxy")); got != nothingRecorded {
+		t.Errorf("message = %q, want %q", got, nothingRecorded)
+	}
+	assertSilentSuccess(t, h.InProjectInput(h.input(main), "hook", "ensure-proxy"))
+	h.sessionFile("-work-sample/0f1e2d3c.jsonl")
+	assertSilentSuccess(t, h.InProjectInput(h.input(main), "hook", "progress"))
 }
 
 func TestHook_SessionStartPutsWhatItSaidBeforeTheNotice(t *testing.T) {

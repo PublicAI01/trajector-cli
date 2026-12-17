@@ -83,10 +83,11 @@ the paths that changed between two commits. No file content is read, and
 nothing is written to the repository. Which commit was last observed is
 local state like a reading cursor and is never uploaded.
 
-Each session hook also registers the session's own files and has them
-read. They are its main file and the files of its subagents, which
-Claude Code keeps under `subagents/` in the session's directory, and
-under `subagents/workflows/<run>/` for the agents of a workflow run.
+Each session hook also registers the session's own files, once Claude
+Code has written the main one, and has them read. They are its main file
+and the files of its subagents, which Claude Code keeps under
+`subagents/` in the session's directory, and under
+`subagents/workflows/<run>/` for the agents of a workflow run.
 The hook names the session's main file to the resident proxy, over its
 loopback admin endpoint, and the proxy reads the files of that
 session, its main file and its agent files, and appends what each

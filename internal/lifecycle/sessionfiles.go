@@ -94,25 +94,27 @@ const cloudPlaceholder = "cloud-transcript.jsonl"
 // names a file Claude Code writes on this machine: under the
 // session files root, not the placeholder a cloud session hands a local
 // hook, and not written by a Claude Code on the Windows side of a WSL
-// boundary, whose files this process cannot reach.
+// boundary, whose files this process cannot reach. The file must be
+// there: Claude Code runs the first hooks of a session before it writes
+// the file, and the project those hooks find may not be the one found
+// once there is a line to read.
 // Anything else registers nothing and says nothing: the session must
 // not learn what the hook did, and the registry is where the outcome
 // is read afterwards. Registering is idempotent, so every hook of a
 // session may call it.
 func (m *Machine) registerSessionFile(dir string, hook HookInput) (registered bool, err error) {
-	path := hook.SessionPath
-	if path == "" || claudesettings.WindowsSideClaude("", path) || !filepath.IsAbs(path) {
+	path, ok := m.sessionPath(hook)
+	if !ok {
 		return false, nil
 	}
-	path = filepath.Clean(path)
-	if !discover.UnderSessionFiles(m.claude().ConfigDir, path) || filepath.Base(path) == cloudPlaceholder {
-		return false, nil
+	if written, err := follow.StatFile(path); err != nil || !written.Exists {
+		return false, err
 	}
 	st, err := m.Project(dir)
 	if err != nil {
 		return false, err
 	}
-	if !st.Enabled || claudesettings.WindowsSideClaude(st.Root, "") {
+	if !followsSessions(st) {
 		return false, nil
 	}
 	subpath := projectSubpath(st.Root, hook.Cwd)
@@ -120,6 +122,21 @@ func (m *Machine) registerSessionFile(dir string, hook HookInput) (registered bo
 		return false, err
 	}
 	return true, nil
+}
+
+// sessionPath is the path the hook named, when it names a file Claude
+// Code writes on this machine, whether or not it wrote it yet.
+func (m *Machine) sessionPath(hook HookInput) (path string, ok bool) {
+	path = hook.SessionPath
+	if path == "" || claudesettings.WindowsSideClaude("", path) || !filepath.IsAbs(path) {
+		return "", false
+	}
+	path = filepath.Clean(path)
+	return path, discover.UnderSessionFiles(m.claude().ConfigDir, path) && filepath.Base(path) != cloudPlaceholder
+}
+
+func followsSessions(st report.ProjectStatus) bool {
+	return st.Enabled && !claudesettings.WindowsSideClaude(st.Root, "")
 }
 
 // followSession takes the session a hook was told about: it registers
