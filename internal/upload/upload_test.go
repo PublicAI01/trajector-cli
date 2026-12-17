@@ -1394,6 +1394,7 @@ func TestAVersionRefusalPreservesTheRestOfTheStoredHandshake(t *testing.T) {
 		FlushBytes:       1,
 		SpoolQuotaBytes:  1 << 20,
 		Notice:           "an upgrade is available",
+		BlockRefs:        true,
 		BlockRefsEpoch:   "0",
 	}
 	if h := upload.LoadHandshake(f.dir); h != want {

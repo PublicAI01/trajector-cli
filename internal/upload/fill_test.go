@@ -280,6 +280,70 @@ func TestFlush_ABatchIsOnRecordUnderItsIDBeforeItIsSent(t *testing.T) {
 	}
 }
 
+// Each record of a batch stands for an image the service holds already.
+// Whatever happens before the retry, the retry is the whole batch under
+// its own id, and it carries the image no more often than it must.
+func TestFlush_ARetryCarriesAnImageAtMostOnceWhileTheServiceResolvesReferences(t *testing.T) {
+	const imageBytes = 1 << 20
+	unauthorized := fakeplatform.JSON(401, map[string]any{"error": "invalid token"})
+	down := fakeplatform.JSON(503, map[string]any{"error": "down"})
+	tooOld := fakeplatform.Refuses426("9.9.9", "")
+	for name, tc := range map[string]struct {
+		refusal                     fakeplatform.Response
+		signsIn, deletes, restarted bool
+		images                      int
+	}{
+		"signed in again":              {refusal: unauthorized, signsIn: true, images: 1},
+		"uploaded data deleted":        {refusal: down, deletes: true, images: 1},
+		"upgraded":                     {refusal: tooOld, restarted: true, images: 0},
+		"upgraded and signed in again": {refusal: tooOld, signsIn: true, restarted: true, images: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			ack := fakeplatform.Acknowledges(platform.Handshake{BlockRefs: true})
+			f.server.StubFunc("POST", "/v1/batches", ack)
+			f.server.StubFunc("POST", "/v1/batches", ack)
+			f.server.Stub("POST", "/v1/batches", tc.refusal)
+			f.server.StubFunc("POST", "/v1/batches", ack)
+			start := f.now
+			x := imageText("A", imageBytes)
+			f.sendEarlierCalls(t, x)
+			var stored []string
+			for i := range 8 {
+				id := fmt.Sprintf("a-%d", i+1)
+				f.storeSessionCall(t, id, "a", start.Add(time.Duration(i+1)*time.Second), x)
+				stored = append(stored, id)
+			}
+			if _, err := f.uploader.Flush(t.Context(), true); err == nil {
+				t.Fatal("the refused flush did not fail")
+			}
+			if tc.signsIn {
+				f.token = "dev-tok-fake-again"
+			}
+			if tc.deletes {
+				if err := upload.ForgetSentBlocks(f.dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.restarted {
+				f.uploader = f.newUploader(t)
+			}
+			if _, err := f.uploader.Flush(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+
+			batches := f.uploadedSince(t, 2)
+			if len(batches) != 2 || batches[1].id != batches[0].id || !slices.Equal(batches[1].records, batches[0].records) {
+				t.Fatalf("attempts = %+v, want one batch sent twice under one id", batches)
+			}
+			wantEachSentOnce(t, batches[1:], stored)
+			if got := batches[1].size / imageBytes; got != tc.images {
+				t.Errorf("the retry uploaded %d bytes before compression, room for %d images, want %d", batches[1].size, got, tc.images)
+			}
+		})
+	}
+}
+
 func TestFlush_SendsRecordsTheDayIndexDoesNotName(t *testing.T) {
 	f := newFixture(t)
 	f.server.StubFunc("POST", "/v1/batches", fakeplatform.Acknowledges(platform.Handshake{}))

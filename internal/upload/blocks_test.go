@@ -212,8 +212,9 @@ func (f *fixture) sentAndRepeated(t *testing.T, x string) {
 
 // A new device token can put the device under another account, where
 // nothing this device sent before is held. The first batch under it
-// refers to nothing; once the service acknowledges under the new token
-// that it resolves references, repeats become references again.
+// refers to nothing an earlier batch carried; once the service
+// acknowledges under the new token that it resolves references, repeats
+// become references again.
 func TestFlush_SendsTheImageInFullAgainUnderAnotherDeviceToken(t *testing.T) {
 	f := newFixture(t)
 	f.server.StubFunc("POST", "/v1/batches", fakeplatform.Acknowledges(platform.Handshake{BlockRefs: true}))
@@ -249,9 +250,38 @@ func TestFlush_SendsTheImageInFullAgainToAnotherService(t *testing.T) {
 	}
 }
 
+// What one service said of references is not another's word: until this
+// one speaks, not even a copy within one batch becomes a reference.
+func TestFlush_RefersToNothingUntilAnotherServiceSaysItResolvesReferences(t *testing.T) {
+	f := newFixture(t)
+	f.server.StubFunc("POST", "/v1/batches", fakeplatform.Acknowledges(platform.Handshake{BlockRefs: true}))
+	x := proxytest.ConstructedImage(t)
+	f.sentAndRepeated(t, x)
+
+	f.server = fakeplatform.New(t)
+	f.server.StubFunc("POST", "/v1/batches", fakeplatform.Acknowledges(platform.Handshake{BlockRefs: true}))
+	f.uploader = f.newUploader(t)
+	for range 2 {
+		f.storeCallRepeating(t, "req-3", x)
+		f.storeCallRepeating(t, "req-4", x)
+		if _, err := f.uploader.Flush(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reqs := f.server.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("the other service received %d uploads, want 2", len(reqs))
+	}
+	for i, want := range []int{2, 0} {
+		if got := strings.Count(string(uploadedStream(t, reqs[i])), x); got != want {
+			t.Errorf("upload %d to the other service carried the image %d times, want %d", i+1, got, want)
+		}
+	}
+}
+
 // ForgetSentBlocks runs in another process than the uploader, which
 // keeps what it read of the record in memory. The next batch of the
-// running uploader still refers to nothing.
+// running uploader still refers to nothing an earlier batch carried.
 func TestFlush_SendsTheImageInFullAgainOnceAnotherProcessForgetsWhatWasSent(t *testing.T) {
 	f := newFixture(t)
 	f.server.StubFunc("POST", "/v1/batches", fakeplatform.Acknowledges(platform.Handshake{BlockRefs: true}))
@@ -385,8 +415,7 @@ func TestFlush_KeepsWhatWasSentThroughAnAcknowledgementThatWithholdsBlockRefs(t 
 }
 
 // A refusal of this client's version says nothing about the service's
-// data. It stops references until the next acknowledgement, and what
-// was remembered stays: only an acknowledgement changes the epoch.
+// data or of references: what was remembered stays, and stays in use.
 func TestFlush_KeepsWhatWasSentThroughAnUpgradeRefusal(t *testing.T) {
 	f := newFixture(t)
 	refs, epoch := true, "0"
