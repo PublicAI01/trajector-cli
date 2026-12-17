@@ -286,7 +286,12 @@ process stops, for whatever the spool holds. Each flush redacts the
 records (secret masking that preserves JSON structure, ordering,
 tool-call pairing, and signatures), packs them with same-session records
 adjacent for compression, zstd-compresses the batch, and uploads it with
-a client-generated idempotency key.
+a client-generated idempotency key. A batch takes the calls of the
+session with the oldest one waiting, oldest first, then of the next such
+session, until what it uploads reaches the size threshold. That size is
+taken after redaction and the rewrite below, because a call that repeats
+the images of its session is stored many times larger than it uploads.
+Each call is read, rewritten and let go before the next is read.
 
 Image and document content is not text, so redaction cannot look into
 it. Before redaction, one pass that every kind of record goes through

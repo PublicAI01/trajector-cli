@@ -34,6 +34,18 @@ type rawcallFile struct {
 	mod  time.Time
 }
 
+// describe is what the day index says of a rawcall: its session key and
+// when it was captured. For a rawcall the index does not name, that is
+// no key and the file's own time.
+func (f rawcallFile) describe(indexed map[string]indexLine) (sessionKey string, at time.Time) {
+	line := indexed[f.id]
+	at, err := time.Parse(time.RFC3339Nano, line.Timestamp)
+	if err != nil || at.IsZero() {
+		at = f.mod
+	}
+	return line.SessionKey, at
+}
+
 func rawcallFiles(dayDir string) ([]rawcallFile, error) {
 	entries, err := listDir(dayDir)
 	if err != nil {
@@ -65,16 +77,6 @@ func rawcallFiles(dayDir string) ([]rawcallFile, error) {
 // file that goes while the walk is in flight reads as the index entry
 // with no file does: the walk skips it and visits the rest.
 func (s *Spool) Each(visit func(Rawcall) error) error {
-	return s.EachWhere(func(string) bool { return true }, visit)
-}
-
-// EachWhere is Each restricted to the records whose request id matches.
-// Only a matching record's bytes are read: the id is the file name, so
-// selecting on it costs a directory listing rather than a read of every
-// rawcall on the machine — the same reason DeleteWhere matches on the id
-// alone. A rawcall the walk does not read cannot block it, so an
-// unreadable rawcall the match does not name costs nothing.
-func (s *Spool) EachWhere(match func(requestID string) bool, visit func(Rawcall) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	days, err := s.slotDays(rawcallSlot)
@@ -91,9 +93,6 @@ func (s *Spool) EachWhere(match func(requestID string) bool, visit func(Rawcall)
 			return err
 		}
 		for _, f := range files {
-			if !match(f.id) {
-				continue
-			}
 			data, ok, err := openRecordFile(f.path)
 			if err != nil {
 				return err
@@ -102,15 +101,7 @@ func (s *Spool) EachWhere(match func(requestID string) bool, visit func(Rawcall)
 				continue
 			}
 			r := Rawcall{RequestID: f.id, Size: int64(len(data)), Data: data}
-			if line, ok := indexed[f.id]; ok {
-				r.SessionKey = line.SessionKey
-				if ts, err := time.Parse(time.RFC3339Nano, line.Timestamp); err == nil {
-					r.Timestamp = ts
-				}
-			}
-			if r.Timestamp.IsZero() {
-				r.Timestamp = f.mod
-			}
+			r.SessionKey, r.Timestamp = f.describe(indexed)
 			if err := visit(r); err != nil {
 				return err
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,13 +19,14 @@ const fakeDBPassword = "hunter2hunter"
 
 func TestBuild_RecordsThatShareHistoryPackAsEachRecordDoesAlone(t *testing.T) {
 	in := sharedHistoryRawcalls(t, 12, 2<<10)
-	whole, refused, err := batch.Build("batch-whole", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
+	whole, refused, err := build("batch-whole", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
 	if err != nil || len(refused) > 0 {
 		t.Fatalf("Build: err=%v refused=%v", err, refused)
 	}
 	var alone []byte
-	for _, e := range whole.Packed {
-		one, refused, err := batch.Build("batch-one", buildTime, "test", spool.Entries{e}, batch.Run{}, mediablock.Policy{})
+	for _, packed := range whole.Packed {
+		e := in[slices.IndexFunc(in, func(e spool.Entry) bool { return e.ID == packed.ID })]
+		one, refused, err := build("batch-one", buildTime, "test", spool.Entries{e}, batch.Run{}, mediablock.Policy{})
 		if err != nil || len(refused) > 0 {
 			t.Fatalf("Build of %s alone: err=%v refused=%v", e.ID, err, refused)
 		}
@@ -53,7 +55,7 @@ func BenchmarkBuild_RawcallsThatShareHistory(b *testing.B) {
 	b.SetBytes(size)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, refused, err := batch.Build("batch-bench", buildTime, "test", in, batch.Run{}, mediablock.Policy{}); err != nil || len(refused) > 0 {
+		if _, refused, err := build("batch-bench", buildTime, "test", in, batch.Run{}, mediablock.Policy{}); err != nil || len(refused) > 0 {
 			b.Fatalf("Build: err=%v refused=%v", err, refused)
 		}
 	}

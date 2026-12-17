@@ -13,6 +13,7 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/envelope"
 	"github.com/PublicAI01/trajector-cli/internal/harness/fakeplatform"
 	"github.com/PublicAI01/trajector-cli/internal/platform"
+	"github.com/PublicAI01/trajector-cli/internal/upload"
 )
 
 // sessionCall is a recorded call of one session whose request carries
@@ -252,6 +253,30 @@ func TestFlush_AFilledBatchIsRetriedWithItsOwnRecordsUnderItsOwnID(t *testing.T)
 		if b.id == failed.id {
 			t.Errorf("batch %+v reused the id of the retried batch", b)
 		}
+	}
+}
+
+func TestFlush_ABatchIsOnRecordUnderItsIDBeforeItIsSent(t *testing.T) {
+	f := newFixture(t)
+	ack := fakeplatform.Acknowledges(platform.Handshake{})
+	var onRecord []upload.PendingBatch
+	f.server.StubFunc("POST", "/v1/batches", func(r fakeplatform.Request) fakeplatform.Response {
+		pending, _ := upload.LoadPendingBatch(f.dir)
+		onRecord = append(onRecord, pending)
+		return ack(r)
+	})
+	f.storeSessionCall(t, "a-1", "a", f.now)
+	f.storeSessionCall(t, "a-2", "a", f.now.Add(time.Second))
+	if _, err := f.uploader.Flush(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	sent := f.uploadedSince(t, 0)
+	if len(sent) != 1 || len(onRecord) != 1 {
+		t.Fatalf("sent %d batches with %d on record, want 1 and 1", len(sent), len(onRecord))
+	}
+	if onRecord[0].BatchID != sent[0].id || !slices.Equal(onRecord[0].Records, sent[0].records) {
+		t.Errorf("on record when the request arrived: %+v, want the batch it carried: %+v", onRecord[0], sent[0])
 	}
 }
 

@@ -1166,11 +1166,8 @@ func TestARecordDayIndexWrittenBeforeItNamedTheSourceStillNamesTheKind(t *testin
 		t.Fatal(err)
 	}
 	kinds := map[string]envelope.Kind{}
-	if err := reopened.EachEntry(func(e spool.Entry) error {
+	for _, e := range collectEntries(t, reopened) {
 		kinds[e.ID] = e.Kind
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
 	if kinds[snap.RecordID] != envelope.KindGitSnapshot || kinds[seg.RecordID] != envelope.KindSegment {
 		t.Errorf("entries read back as %+v", kinds)

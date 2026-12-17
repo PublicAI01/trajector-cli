@@ -92,7 +92,7 @@ func TestBuild_BothRecordingPathsOmitABlockInOneShape(t *testing.T) {
 		callWithImage(t, "req-1", "sess-1", x, buildTime),
 		storedSegment(t, "sess-1", "", 0, buildTime, lineWithImage(x)),
 	}
-	b, refused, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Omit: true})
+	b, refused, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Omit: true})
 	if err != nil || len(refused) != 0 {
 		t.Fatalf("Build = %v, refused %+v", err, refused)
 	}
@@ -127,7 +127,7 @@ func TestBuild_ALaterRecordOfASessionRefersToAnEarlierRecordOfTheBatch(t *testin
 		storedSegment(t, "sess-1", "", 0, buildTime, lineWithImage(x)),
 		storedSegment(t, "sess-1", "", 1, buildTime, lineWithImage(x)),
 	}
-	b, _, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
+	b, _, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestBuild_ARefusedRecordLendsItsPayloadToNoOtherRecord(t *testing.T) {
 	x := constructedPNG(t, 40)
 	cut := storedSegment(t, "sess-1", "", 0, buildTime, lineWithImage(x)[:len(lineWithImage(x))-1])
 	kept := storedSegment(t, "sess-1", "", 1, buildTime, lineWithImage(x))
-	b, refused, err := batch.Build("batch-1", buildTime, "test", spool.Entries{cut, kept}, batch.Run{},
+	b, refused, err := build("batch-1", buildTime, "test", spool.Entries{cut, kept}, batch.Run{},
 		mediablock.Policy{Sent: func(string, string) bool { return false }})
 	if err != nil || len(refused) != 1 {
 		t.Fatalf("Build = %v, refused %+v; want the cut segment refused", err, refused)
@@ -172,7 +172,7 @@ func TestBuild_ThePayloadsAnAcknowledgedBatchCarriedAreReferredTo(t *testing.T) 
 	x, y := constructedPNG(t, 40), constructedPNG(t, 80)
 	sent := func(_, d string) bool { return d == digest(x) }
 	in := spool.Entries{callWithImage(t, "req-1", "sess-1", x, buildTime), callWithImage(t, "req-2", "sess-1", y, buildTime.Add(time.Second))}
-	b, _, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: sent})
+	b, _, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: sent})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestBuild_OmitsTheReadResultCopyASessionLineKeeps(t *testing.T) {
 	line := `{"type":"user","sessionId":"sess-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":[` +
 		pngBlock(x) + `]}]},"toolUseResult":{"type":"image","file":{"base64":"` + x + `","type":"image/png","originalSize":70}}}` + "\n"
 	in := spool.Entries{storedSegment(t, "sess-1", "", 0, buildTime, line)}
-	b, _, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Omit: true})
+	b, _, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Omit: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestBuild_OmitsTheReadResultCopyASessionLineKeeps(t *testing.T) {
 func TestBuild_WithUploadOnTheReadResultCopyGoesUpAsItIs(t *testing.T) {
 	x := noisyPNG(t)
 	line := `{"type":"user","sessionId":"sess-1","toolUseResult":{"type":"image","file":{"base64":"` + x + `","type":"image/png"}}}` + "\n"
-	b, _, err := batch.Build("batch-1", buildTime, "test", spool.Entries{storedSegment(t, "sess-1", "", 0, buildTime, line)}, batch.Run{},
+	b, _, err := build("batch-1", buildTime, "test", spool.Entries{storedSegment(t, "sess-1", "", 0, buildTime, line)}, batch.Run{},
 		mediablock.Policy{Sent: func(string, string) bool { return true }})
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestBuild_ARawcallRefersOnlyToAPayloadOfTheSameProjectAndUTCDate(t *testing
 		callInProject(t, "req-5", "agent-user", "hash-p2", x, time.Date(2026, 8, 4, 0, 0, 1, 0, time.UTC)),
 		callInProject(t, "req-6", "agent-user", "hash-p2", x, time.Date(2026, 8, 4, 0, 0, 2, 0, time.UTC)),
 	}
-	b, refused, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
+	b, refused, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
 	if err != nil || len(refused) != 0 {
 		t.Fatalf("Build = %v, refused %+v", err, refused)
 	}
@@ -313,7 +313,7 @@ func TestBuild_ARawcallRefersOnlyToAPayloadOfTheSameProjectAndUTCDate(t *testing
 // full on one UTC date is not referred to from the next date.
 func TestBuild_APayloadSentOnOneUTCDateGoesInFullAgainOnTheNext(t *testing.T) {
 	x := constructedPNG(t, 40)
-	first, _, err := batch.Build("batch-1", buildTime, "test",
+	first, _, err := build("batch-1", buildTime, "test",
 		spool.Entries{callInProject(t, "req-1", "agent-user", "hash-p1", x, time.Date(2026, 8, 3, 23, 59, 59, 0, time.UTC))},
 		batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
 	if err != nil {
@@ -322,10 +322,10 @@ func TestBuild_APayloadSentOnOneUTCDateGoesInFullAgainOnTheNext(t *testing.T) {
 	sent := func(scope, d string) bool {
 		return slices.Contains(first.Originals, mediablock.Original{Scope: scope, Digest: d})
 	}
-	second, _, err := batch.Build("batch-2", buildTime, "test", spool.Entries{
+	second, _, err := build("batch-2", buildTime, "test", spool.Entries{
+		callInProject(t, "req-4", "agent-user", "hash-p1", x, time.Date(2026, 8, 3, 23, 59, 59, 500_000_000, time.UTC)),
 		callInProject(t, "req-2", "agent-user", "hash-p1", x, time.Date(2026, 8, 4, 0, 0, 1, 0, time.UTC)),
 		callInProject(t, "req-3", "other-user", "hash-p1", x, time.Date(2026, 8, 3, 23, 59, 59, 500_000_000, time.UTC)),
-		callInProject(t, "req-4", "agent-user", "hash-p1", x, time.Date(2026, 8, 3, 23, 59, 59, 500_000_000, time.UTC)),
 	}, batch.Run{}, mediablock.Policy{Sent: sent})
 	if err != nil {
 		t.Fatal(err)
@@ -348,7 +348,7 @@ func TestBuild_ARawcallWithNoSessionIdentityCarriesEveryCopyInFull(t *testing.T)
 		storedRawcall(t, "req-1", "", "hash-p1", twice, `{"id":"req-1","type":"message","content":[]}`, buildTime),
 		storedRawcall(t, "req-2", "", "hash-p1", twice, `{"id":"req-2","type":"message","content":[]}`, buildTime.Add(time.Second)),
 	}
-	b, _, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return true }})
+	b, _, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return true }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,11 +383,27 @@ func TestBuild_AStatedTimestampBeyondASCIIIsTakenWhole(t *testing.T) {
 		withStatedTimestamp(t, callInProject(t, "req-1", "agent-user", "hash-p1", x, buildTime), "2026-0é-03"),
 		withStatedTimestamp(t, callInProject(t, "req-2", "agent-user", "hash-p1", x, buildTime.Add(time.Second)), "2026-0é-04"),
 	}
-	b, refused, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
+	b, refused, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
 	if err != nil || len(refused) != 0 {
 		t.Fatalf("Build = %v, refused %+v", err, refused)
 	}
 	if got, want := copyKinds(t, b, x), []string{"original", "original"}; !slices.Equal(got, want) {
 		t.Fatalf("copies = %v, want %v", got, want)
+	}
+}
+
+func TestBuild_AReferenceFollowsItsOriginalWhateverOrderTheRecordsCameIn(t *testing.T) {
+	x := constructedPNG(t, 40)
+	in := spool.Entries{
+		callInProject(t, "req-2", "user-a", "hash-p1", x, buildTime.Add(time.Second)),
+		callInProject(t, "req-b", "user-b", "hash-p1", x, buildTime),
+		callInProject(t, "req-1", "user-a", "hash-p1", x, buildTime),
+	}
+	b, refused, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
+	if err != nil || len(refused) != 0 {
+		t.Fatalf("Build = %v, refused %+v", err, refused)
+	}
+	if got, want := copyKinds(t, b, x), []string{"original", "reference", "original"}; !slices.Equal(got, want) {
+		t.Errorf("copies = %v, want %v", got, want)
 	}
 }

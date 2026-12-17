@@ -15,7 +15,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -617,10 +619,7 @@ func (u *Uploader) flush(ctx context.Context, mode flushMode, deadline time.Time
 	}
 
 	handshake := LoadHandshake(u.deps.Dir)
-	flushBytes := handshake.FlushBytes
-	if flushBytes <= 0 {
-		flushBytes = defaultFlushBytes
-	}
+	flushBytes := flushBytesOf(handshake)
 	flushAge := time.Duration(handshake.FlushAgeSeconds) * time.Second
 	if flushAge <= 0 {
 		flushAge = defaultFlushAge
@@ -650,22 +649,23 @@ func (u *Uploader) flush(ctx context.Context, mode flushMode, deadline time.Time
 			}
 			break
 		}
-		entries, err := u.collect(flushBytes)
+		waiting, err := u.deps.Spool.List()
 		if err != nil {
 			return res, fmt.Errorf("upload: reading the spool: %w", err)
 		}
-		if len(entries) == 0 {
+		if len(waiting) == 0 {
 			break
 		}
-		if !deadline.IsZero() && time.Until(deadline) <= 0 {
-			return res, errBudgetSpent
-		}
-		l, err := openLease(u.deps.Dir, entries)
+		l, err := newLease(u.deps.Dir)
 		if err != nil {
 			return res, fmt.Errorf("upload: %w", err)
 		}
-		if err := u.send(ctx, token, l, entries, &res, deadline); err != nil {
+		found, err := u.send(ctx, token, l, inSendingOrder(waiting), flushBytes, &res, deadline)
+		if err != nil {
 			return res, err
+		}
+		if !found {
+			break
 		}
 	}
 	if res.Batches > 0 {
@@ -677,7 +677,8 @@ func (u *Uploader) flush(ctx context.Context, mode flushMode, deadline time.Time
 // resendPending re-uploads the persisted pending batch from whichever
 // of its records still exist. The batch id is reused verbatim: if the
 // earlier attempt was ingested and only the acknowledgement was lost,
-// the service recognizes the id and does not ingest it again.
+// the service recognizes the id and does not ingest it again. All of them
+// go, whatever they come to now: the id stands for the whole batch.
 func (u *Uploader) resendPending(ctx context.Context, token string, res *Result, deadline time.Time) error {
 	l, ok, err := resumeLease(u.deps.Dir)
 	if unreadable, isUnreadable := errors.AsType[*unreadablePendingError](err); isUnreadable {
@@ -689,30 +690,102 @@ func (u *Uploader) resendPending(ctx context.Context, token string, res *Result,
 	if !ok {
 		return nil
 	}
-	// EachEntryWhere, not EachEntry: this looks for one batch's records
-	// and must not pay to reread the whole spool to find them. The id is
-	// the cheap half of what the lease pinned and can be answered from a
-	// directory listing; wants settles the slot below, on the records the
-	// id let through. See EachEntryWhere.
-	wanted := l.ids()
-	var entries spool.Entries
-	err = u.deps.Spool.EachEntryWhere(
-		func(id string) bool { return wanted[id] },
-		func(e spool.Entry) error {
-			if l.wants(e) {
-				entries = append(entries, e)
-			}
-			return nil
-		})
+	// The id is the half of what the lease pinned that a listing answers,
+	// so only this batch's records are read, never the whole spool. wants
+	// settles the slot on the records read.
+	waiting, err := u.deps.Spool.List()
 	if err != nil {
 		return fmt.Errorf("upload: reading the spool: %w", err)
 	}
-	if len(entries) == 0 {
-		// Every record is gone — consent withdrawal deletes spool records
-		// out from under a pending batch. Nothing is left to send.
-		return l.release()
+	wanted := l.ids()
+	waiting = slices.DeleteFunc(waiting, func(e spool.Entry) bool { return !wanted[e.ID] })
+	_, err = u.send(ctx, token, l, inSendingOrder(waiting), math.MaxInt64, res, deadline)
+	return err
+}
+
+// flushBytesOf is how much one batch takes under the thresholds the
+// service stated.
+func flushBytesOf(h platform.Handshake) int64 {
+	if h.FlushBytes <= 0 {
+		return defaultFlushBytes
 	}
-	return u.send(ctx, token, l, entries, res, deadline)
+	return h.FlushBytes
+}
+
+// inSendingOrder puts the rawcalls first, one session after another,
+// and each session's oldest first. The session of the oldest rawcall
+// leads, so one that keeps recording cannot hold back what another
+// recorded earlier. A rawcall the day index gives no session is a group
+// of its own.
+func inSendingOrder(waiting spool.Entries) spool.Entries {
+	type group struct{ session, id string }
+	groupOf := func(e spool.Entry) group {
+		if e.SessionKey == "" {
+			return group{id: e.ID}
+		}
+		return group{session: e.SessionKey}
+	}
+	older := func(a, b spool.Entry) int {
+		return cmp.Or(a.Timestamp.Compare(b.Timestamp), cmp.Compare(a.ID, b.ID))
+	}
+	isRawcall := func(e spool.Entry) bool { return e.Kind == envelope.KindRawcall }
+
+	oldest := map[group]spool.Entry{}
+	for _, e := range waiting {
+		if !isRawcall(e) {
+			continue
+		}
+		if first, ok := oldest[groupOf(e)]; !ok || older(e, first) < 0 {
+			oldest[groupOf(e)] = e
+		}
+	}
+	slices.SortStableFunc(waiting, func(a, b spool.Entry) int {
+		switch {
+		case isRawcall(a) && isRawcall(b):
+			return cmp.Or(older(oldest[groupOf(a)], oldest[groupOf(b)]), older(a, b))
+		case isRawcall(a):
+			return -1
+		case isRawcall(b):
+			return 1
+		}
+		return 0
+	})
+	return waiting
+}
+
+// intake reads the records of one batch from the spool, each only when
+// the batch asks for it. It leaves out every record whose project has
+// since withdrawn consent, and names it in withdrawn. err is what
+// stopped the reading, nil when the batch took all it wanted.
+type intake struct {
+	u         *Uploader
+	l         lease
+	waiting   spool.Entries
+	found     bool
+	withdrawn spool.Entries
+	err       error
+}
+
+func (in *intake) records(yield func(spool.Entry) bool) {
+	for _, e := range in.waiting {
+		e, present, err := e.Load()
+		if err != nil {
+			in.err = err
+			return
+		}
+		if !present || in.l.resumed && !in.l.wants(e) {
+			continue
+		}
+		in.found = true
+		if hash, ok := envelope.ProjectIDHashOf(e.Raw); ok && in.u.deps.Withdrawn(hash) {
+			e.Raw = nil
+			in.withdrawn = append(in.withdrawn, e)
+			continue
+		}
+		if !yield(e) {
+			return
+		}
+	}
 }
 
 // discardUnreadablePending is the recovery for a pending file whose
@@ -748,38 +821,43 @@ func (u *Uploader) run() batch.Run {
 // applied. Failures leave the spool and the lease exactly as they were
 // — except records the build itself refused, which move to the rejected
 // store so one unreadable file cannot stall every upload behind it.
-func (u *Uploader) send(ctx context.Context, token string, l lease, entries spool.Entries, res *Result, deadline time.Time) error {
+//
+// The batch takes records from waiting, in order, until what it uploads
+// reaches limit. found reports whether the spool still held any of them.
+func (u *Uploader) send(ctx context.Context, token string, l lease, waiting spool.Entries, limit int64, res *Result, deadline time.Time) (found bool, err error) {
 	if !deadline.IsZero() && time.Until(deadline) <= 0 {
 		// Checked before the batch is built: building masks every record,
 		// which can take longer than the budget had left.
-		return errBudgetSpent
-	}
-	entries, err := u.dropWithdrawn(entries)
-	if err != nil {
-		return fmt.Errorf("upload: %w", err)
-	}
-	if len(entries) == 0 {
-		// Every record of this batch belonged to a project that has since
-		// withdrawn; they are deleted, so no later flush can find them and
-		// the lease has nothing left to protect.
-		return l.release()
+		return false, errBudgetSpent
 	}
 	holder := u.holder(token, LoadHandshake(u.deps.Dir).BlockRefsEpoch)
-	b, refused, err := batch.Build(l.id(), u.deps.Now(), u.deps.Version, entries, u.run(), u.blockPolicy(holder))
+	in := &intake{u: u, l: l, waiting: waiting}
+	b, refused, err := batch.Build(l.id(), u.deps.Now(), u.deps.Version, in.records, limit, u.run(), u.blockPolicy(holder))
+	if in.err != nil {
+		return in.found, fmt.Errorf("upload: reading the spool: %w", in.err)
+	}
+	if err := u.dropWithdrawn(in.withdrawn); err != nil {
+		return in.found, fmt.Errorf("upload: %w", err)
+	}
 	if err != nil {
 		u.noteAttempt(err)
-		return fmt.Errorf("upload: %w", err)
+		return in.found, fmt.Errorf("upload: %w", err)
 	}
 	if err := u.setAside(l.id(), refused, res); err != nil {
 		u.noteAttempt(err)
-		return fmt.Errorf("upload: %w", err)
+		return in.found, fmt.Errorf("upload: %w", err)
 	}
 	if len(b.Packed) == 0 {
-		// Every record of this batch was set aside. Nothing rides under
-		// this id anymore, and the records are out of the spool, so no
-		// later flush can re-upload them under a fresh id: the lease has
-		// nothing left to protect.
-		return l.release()
+		// Every record of this batch was set aside, withdrawn, or already
+		// gone. Nothing rides under this id anymore, and the records are
+		// out of the spool, so no later flush can re-upload them under a
+		// fresh id: the lease has nothing left to protect.
+		return in.found, l.release()
+	}
+	if !l.resumed {
+		if err := l.pin(b.Packed); err != nil {
+			return true, fmt.Errorf("upload: %w", err)
+		}
 	}
 	// One attempt's budget normally scales with the batch and with the
 	// attempts that timed out before it, up to a cap wide enough for a
@@ -791,7 +869,7 @@ func (u *Uploader) send(ctx context.Context, token string, l lease, entries spoo
 	budget := platform.UploadBudget(int64(len(b.Envelope))+int64(b.Records.Len()), u.timeouts)
 	if !deadline.IsZero() {
 		if budget = min(budget, time.Until(deadline)); budget <= 0 {
-			return errBudgetSpent
+			return true, errBudgetSpent
 		}
 	}
 	// A flush without a budget of its own is still cut off when Close
@@ -810,12 +888,12 @@ func (u *Uploader) send(ctx context.Context, token string, l lease, entries spoo
 	}()
 	ack, err := u.deps.Service.UploadBatch(ctx, token, b.ID, b.Envelope, b.Records, budget)
 	if err != nil && errors.Is(context.Cause(ctx), errCutOff) {
-		return errCutOff
+		return true, errCutOff
 	}
 	u.noteAttempt(err)
 	if err != nil {
 		res.Disposition, err = u.settleFailure(token, l, b.Packed, err)
-		return err
+		return true, err
 	}
 	res.Disposition = Ack
 	u.upgradeGate, u.authorizationGate, u.accountGate, u.credentialGate = Standing{}, Standing{}, Standing{}, Standing{}
@@ -824,7 +902,7 @@ func (u *Uploader) send(ctx context.Context, token string, l lease, entries spoo
 	u.failedAttempts, u.lastFailure = 0, Flowing
 
 	if err := l.settle(u.deps.Spool, b.Packed); err != nil {
-		return fmt.Errorf("upload: %w", err)
+		return true, fmt.Errorf("upload: %w", err)
 	}
 
 	res.Batches++
@@ -842,7 +920,7 @@ func (u *Uploader) send(ctx context.Context, token string, l lease, entries spoo
 		Bytes:   int64(len(b.Envelope) + b.Records.Len()),
 		At:      u.deps.Now().UTC(),
 	})
-	return nil
+	return true, nil
 }
 
 // blockPolicy is what one batch does with its image and document
@@ -914,8 +992,8 @@ func (u *Uploader) sentBlocks() *sentBlocks {
 	return u.sent
 }
 
-// dropWithdrawn takes out of a batch every rawcall whose project has
-// since withdrawn consent, and deletes those records from the spool.
+// dropWithdrawn deletes from the spool the records a batch left out
+// because their project has since withdrawn consent.
 //
 // Withdrawal is enforced in two processes that cannot order themselves
 // against each other: the proxy re-reads the routing table when it
@@ -932,23 +1010,15 @@ func (u *Uploader) sentBlocks() *sentBlocks {
 // oracle to guess with: a record no project can be read out of, and a
 // store that cannot be read, both count as not withdrawn — deleting
 // captured data on a failed read is the worse error. 2026-08-25.
-func (u *Uploader) dropWithdrawn(entries spool.Entries) (spool.Entries, error) {
-	var kept, withdrawn spool.Entries
-	for _, e := range entries {
-		if hash, ok := envelope.ProjectIDHashOf(e.Raw); ok && u.deps.Withdrawn(hash) {
-			withdrawn = append(withdrawn, e)
-			continue
-		}
-		kept = append(kept, e)
-	}
+func (u *Uploader) dropWithdrawn(withdrawn spool.Entries) error {
 	if len(withdrawn) == 0 {
-		return kept, nil
+		return nil
 	}
 	if err := u.deps.Spool.DeleteEntries(withdrawn); err != nil {
-		return nil, fmt.Errorf("deleting %d record(s) of a project that withdrew consent: %w", len(withdrawn), err)
+		return fmt.Errorf("deleting %d record(s) of a project that withdrew consent: %w", len(withdrawn), err)
 	}
 	u.deps.Logf("upload: deleted %d record(s) captured for a project that has since withdrawn consent; they were never sent", len(withdrawn))
-	return kept, nil
+	return nil
 }
 
 // setAside quarantines the records a build refused — no batch can
@@ -1136,31 +1206,6 @@ func (u *Uploader) applyHandshake(h platform.Handshake) {
 	}); err != nil {
 		u.deps.Logf("upload: persisting the service handshake: %v", err)
 	}
-}
-
-// collect gathers stored records up to roughly limit bytes in total,
-// so one batch stays bounded no matter how much a long offline stretch
-// accumulated. The spool hands them over in one sequence, and a flush
-// drains until nothing is left, so where the limit falls decides only
-// which batch a record rides in, never whether it is sent.
-func (u *Uploader) collect(limit int64) (spool.Entries, error) {
-	var (
-		entries spool.Entries
-		total   int64
-	)
-	errEnough := errors.New("collected enough")
-	err := u.deps.Spool.EachEntry(func(e spool.Entry) error {
-		entries = append(entries, e)
-		total += int64(len(e.Raw))
-		if total >= limit {
-			return errEnough
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, errEnough) {
-		return nil, err
-	}
-	return entries, nil
 }
 
 // spoolAge is how long the oldest stored record has waited.

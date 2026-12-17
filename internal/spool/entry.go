@@ -26,28 +26,15 @@ type Entry struct {
 	// session inside its own bytes.
 	SessionKey string
 	Timestamp  time.Time
-	Raw        []byte
+	// Raw is the record's bytes, nil for an entry that List named and
+	// Load did not read.
+	Raw  []byte
+	path string
 }
 
 // Entries is a set of stored records, of any kind and from either
 // slot.
 type Entries []Entry
-
-// entry reads one rawcall as a stored record.
-func (r Rawcall) entry() Entry {
-	return Entry{
-		Kind:       envelope.KindRawcall,
-		ID:         r.RequestID,
-		SessionKey: r.SessionKey,
-		Timestamp:  r.Timestamp,
-		Raw:        r.Data,
-	}
-}
-
-// entry reads one second-slot record as a stored record.
-func (r Record) entry() Entry {
-	return Entry{Kind: r.kind(), ID: r.ID, Timestamp: r.Timestamp, Raw: r.Raw}
-}
 
 // inRawcallSlot reports whether an entry's kind puts it in the rawcall
 // slot rather than the records slot. It is the only mapping from a
@@ -57,31 +44,79 @@ func (r Record) entry() Entry {
 // itself.
 func (e Entry) inRawcallSlot() bool { return e.Kind.Source == envelope.KindRawcall.Source }
 
-// EachEntry visits every stored record of every kind, stopping at the
-// first error the visitor returns: the rawcalls oldest day first, then
-// the second slot. The two directories are how records are stored, not
-// what they are, so they arrive as one sequence.
-func (s *Spool) EachEntry(visit func(Entry) error) error {
-	return s.EachEntryWhere(func(string) bool { return true }, visit)
+// List names every stored record of every kind: the rawcalls, oldest day
+// first, then the second slot. No record is read, so a caller chooses
+// what to send, and in what order, before it pays for any bytes. A
+// second-slot record the index does not name is listed under the source
+// of its slot alone; Load reads its kind.
+func (s *Spool) List() (Entries, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out Entries
+	err := s.eachStored(rawcallSlot, func(dayDir string, files []rawcallFile) error {
+		indexed, err := readIndex(dayDir)
+		if err != nil {
+			return err
+		}
+		for _, f := range files {
+			key, at := f.describe(indexed)
+			out = append(out, Entry{Kind: envelope.KindRawcall, ID: f.id, SessionKey: key, Timestamp: at, path: f.path})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = s.eachStored(recordSlot, func(dayDir string, files []rawcallFile) error {
+		indexed, err := readRecordIndex(dayDir)
+		if err != nil {
+			return err
+		}
+		for _, f := range files {
+			r := Record{ID: f.id, Timestamp: f.mod}
+			if _, ok := indexed[f.id]; ok {
+				if r, _, err = recordFromIndex(f, indexed, nil); err != nil {
+					return err
+				}
+			}
+			out = append(out, Entry{Kind: r.kind(), ID: r.ID, Timestamp: r.Timestamp, path: f.path})
+		}
+		return nil
+	})
+	return out, err
 }
 
-// EachEntryWhere is EachEntry restricted to the records whose id
-// matches. Only a matching record's bytes are read, in either slot: the
-// id is the file name, so selecting on it costs a directory listing
-// rather than a read of every record on the machine.
-//
-// An id names one entry per slot, so a caller that cares which slot a
-// record came from still settles that on the Entry itself; the match is
-// the cheap half, and is allowed to be a superset.
-//
-// A record deleted while the walk is in flight is skipped, in either
-// slot, so a caller looking for one batch's records is not held back by
-// what another process is deleting.
-func (s *Spool) EachEntryWhere(match func(id string) bool, visit func(Entry) error) error {
-	if err := s.EachWhere(match, func(r Rawcall) error { return visit(r.entry()) }); err != nil {
+// Load reads the bytes of an entry that List named. It reports false
+// for a record deleted since.
+func (e Entry) Load() (Entry, bool, error) {
+	data, present, err := openRecordFile(e.path)
+	if err != nil || !present {
+		return Entry{}, false, err
+	}
+	e.Raw = data
+	if !e.inRawcallSlot() && e.Kind.RecordKind == "" {
+		e.Kind = describeRecord(e.ID, data).kind()
+	}
+	return e, true, nil
+}
+
+// eachStored visits the days of one slot, oldest first, with the record
+// files each holds.
+func (s *Spool) eachStored(sl slot, visit func(dayDir string, files []rawcallFile) error) error {
+	days, err := s.slotDays(sl)
+	if err != nil {
 		return err
 	}
-	return s.EachRecordWhere(match, func(r Record) error { return visit(r.entry()) })
+	for _, dayDir := range days {
+		files, err := rawcallFiles(dayDir)
+		if err != nil {
+			return err
+		}
+		if err := visit(dayDir, files); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteEntries removes the named records, each from the slot its own

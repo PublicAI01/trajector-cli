@@ -3,7 +3,9 @@ package fakeplatform_test
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,7 +129,7 @@ func TestRecordIDsBySourceGroupsTheIndexBySource(t *testing.T) {
 		storedRecord(t, envelope.KindSegment, seg.RecordID, segBytes),
 		storedRecord(t, envelope.KindMetaSnapshot, snap.RecordID, snapBytes),
 	}
-	b, refused, err := batch.Build("b-1", at, "test", in, batch.Run{}, mediablock.Policy{})
+	b, refused, err := batch.Build("b-1", at, "test", slices.Values(in), math.MaxInt64, batch.Run{}, mediablock.Policy{})
 	if err != nil || len(refused) != 0 {
 		t.Fatalf("Build: %v, refused %+v", err, refused)
 	}

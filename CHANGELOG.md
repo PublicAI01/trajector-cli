@@ -6,6 +6,14 @@ All notable changes to trajector are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A batch fills by the size of what it uploads, where an image the
+  service already holds is a short reference, and takes the calls of one
+  session together. Before, it filled by the size of the calls on disk,
+  so in sessions that carry images most batches held one call, and with
+  many sessions at once the spool could fill faster than it uploaded.
+
 ### Fixed
 
 - Taking over the proxy of an earlier version, as the first session

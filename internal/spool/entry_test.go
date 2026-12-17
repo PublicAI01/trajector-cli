@@ -12,17 +12,24 @@ import (
 
 func collectEntries(t *testing.T, s *spool.Spool) spool.Entries {
 	t.Helper()
+	listed, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
 	var got spool.Entries
-	if err := s.EachEntry(func(e spool.Entry) error {
-		got = append(got, e)
-		return nil
-	}); err != nil {
-		t.Fatalf("EachEntry: %v", err)
+	for _, e := range listed {
+		e, present, err := e.Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if present {
+			got = append(got, e)
+		}
 	}
 	return got
 }
 
-func TestEachEntryVisitsEveryStoredRecordAsOneSequence(t *testing.T) {
+func TestListNamesEveryStoredRecordAsOneSequence(t *testing.T) {
 	s, err := spool.Create(t.TempDir(), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +49,7 @@ func TestEachEntryVisitsEveryStoredRecordAsOneSequence(t *testing.T) {
 
 	entries := collectEntries(t, s)
 	if len(entries) != 3 {
-		t.Fatalf("EachEntry visited %d record(s), want all three", len(entries))
+		t.Fatalf("List named %d record(s), want all three", len(entries))
 	}
 	if entries[0].Kind != envelope.KindRawcall || entries[0].ID != "req-1" || len(entries[0].Raw) == 0 {
 		t.Errorf("first entry = %+v, want the rawcall with its bytes", entries[0])
@@ -56,7 +63,7 @@ func TestEachEntryVisitsEveryStoredRecordAsOneSequence(t *testing.T) {
 	}
 }
 
-func TestEachEntryReadsBackARecordWhoseBytesNameNoKind(t *testing.T) {
+func TestListNamesARecordWhoseBytesNameNoKind(t *testing.T) {
 	dir := t.TempDir()
 	s, err := spool.Create(dir, 0)
 	if err != nil {
@@ -149,7 +156,7 @@ func writeRecordFile(t *testing.T, dir string, at time.Time, id string, data []b
 	}
 }
 
-func TestEachEntryCompletesWhenRecordsVanishMidWalk(t *testing.T) {
+func TestLoadReportsARecordDeletedSinceItWasListedAsGone(t *testing.T) {
 	dir := t.TempDir()
 	s, err := spool.Create(dir, 0)
 	if err != nil {
@@ -157,37 +164,41 @@ func TestEachEntryCompletesWhenRecordsVanishMidWalk(t *testing.T) {
 	}
 	at := time.Date(2026, 9, 11, 9, 0, 0, 0, time.UTC)
 	day := at.Format("20060102")
-	for _, id := range []string{"req-1", "req-2"} {
-		if err := s.Write(rawcallOfSession(t, id, sessionA, "hash-p1", at)); err != nil {
-			t.Fatal(err)
+	if err := s.Write(rawcallOfSession(t, "req-1", sessionA, "hash-p1", at)); err != nil {
+		t.Fatal(err)
+	}
+	seg := segment(sessionA, "hash-p1", 0, at)
+	if err := s.WriteSegment(seg); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := s.List()
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("List = %d record(s), %v; want both", len(listed), err)
+	}
+	removeStoredFile(t, filepath.Join(dir, day, "req-1.json"))
+	removeStoredFile(t, filepath.Join(dir, recordsDir, day, seg.RecordID+".json"))
+	for _, e := range listed {
+		if _, present, err := e.Load(); present || err != nil {
+			t.Errorf("Load(%s) = %v, %v; want it gone without an error", e.ID, present, err)
 		}
 	}
-	segments := []envelope.Segment{segment(sessionA, "hash-p1", 0, at), segment(sessionA, "hash-p1", 1, at)}
-	for _, seg := range segments {
-		if err := s.WriteSegment(seg); err != nil {
-			t.Fatal(err)
-		}
-	}
+}
 
-	var visited []string
-	err = s.EachEntry(func(e spool.Entry) error {
-		visited = append(visited, e.ID)
-		if e.ID == "req-1" {
-			removeStoredFile(t, filepath.Join(dir, day, "req-2.json"))
-			return nil
-		}
-		for _, seg := range segments {
-			if seg.RecordID != e.ID {
-				removeStoredFile(t, filepath.Join(dir, recordsDir, day, seg.RecordID+".json"))
-			}
-		}
-		return nil
-	})
+func TestLoadReadsTheKindOfARecordTheDayIndexDoesNotName(t *testing.T) {
+	dir := t.TempDir()
+	s, err := spool.Create(dir, 0)
 	if err != nil {
-		t.Fatalf("EachEntry = %v, want the walk to complete over the records still on disk", err)
+		t.Fatal(err)
 	}
-	if len(visited) != 2 || visited[0] != "req-1" || visited[1] == "req-2" {
-		t.Fatalf("visited %v, want the rawcall that stayed and one segment", visited)
+	at := time.Date(2026, 9, 11, 9, 0, 0, 0, time.UTC)
+	snap := snapshot(t, sessionA, "hash-p1", `{"agentId":"x"}`, at)
+	if err := s.WriteMetaSnapshot(snap); err != nil {
+		t.Fatal(err)
+	}
+	removeStoredFile(t, filepath.Join(dir, recordsDir, at.Format("20060102"), indexName))
+	got := collectEntries(t, s)
+	if len(got) != 1 || got[0].ID != snap.RecordID || got[0].Kind != envelope.KindMetaSnapshot {
+		t.Fatalf("spool holds %+v, want the snapshot under its own kind", got)
 	}
 }
 

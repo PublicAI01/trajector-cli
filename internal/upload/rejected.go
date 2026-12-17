@@ -100,18 +100,28 @@ func readReason(path string) Rejection {
 }
 
 // quarantine moves one batch's records from the spool into the rejected
-// store. The copy lands before the spool deletes, so a failure anywhere
-// leaves every record present in at least one of the two places;
-// rerunning after a partial move overwrites the same files. Writes go
-// through fsatomic so a concurrent reader — requeue or withdrawal in
-// another process — never observes a half-written record.
+// store, one at a time, so a batch whose stored records are far larger
+// than what it uploaded is never in memory whole. A record deleted from
+// the spool since the batch was built is passed over. The copy lands
+// before the spool deletes, so a failure anywhere leaves every record
+// present in at least one of the two places; rerunning after a partial
+// move overwrites the same files. Writes go through fsatomic so a
+// concurrent reader — requeue or withdrawal in another process — never
+// observes a half-written record.
 func quarantine(rejectedDir string, sp *spool.Spool, rej Rejection, entries spool.Entries) error {
 	dir := filepath.Join(rejectedDir, rej.BatchID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if err := fsatomic.WriteFile(filepath.Join(dir, e.ID+".json"), e.Raw, 0o600); err != nil {
+		stored, present, err := e.Load()
+		if err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		if err := fsatomic.WriteFile(filepath.Join(dir, e.ID+".json"), stored.Raw, 0o600); err != nil {
 			return err
 		}
 	}

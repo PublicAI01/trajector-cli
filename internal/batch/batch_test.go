@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"os"
 	"reflect"
 	"slices"
@@ -78,6 +80,11 @@ func simpleRawcall(t *testing.T, id, sessionKey string, at time.Time) spool.Entr
 
 func rawcalls(rcs ...spool.Entry) spool.Entries {
 	return spool.Entries(rcs)
+}
+
+// build packs all of in into one batch.
+func build(id string, createdAt time.Time, clientVersion string, in spool.Entries, run batch.Run, blocks mediablock.Policy) (batch.Batch, []batch.Refusal, error) {
+	return batch.Build(id, createdAt, clientVersion, slices.Values(in), math.MaxInt64, run, blocks)
 }
 
 func packedIDs(b batch.Batch) []string {
@@ -160,7 +167,7 @@ func TestBuildLaysOutSameSessionRecordsAdjacently(t *testing.T) {
 		simpleRawcall(t, "req-n1", "", buildTime.Add(3*time.Second)),
 		simpleRawcall(t, "req-b2", "session-b", buildTime.Add(4*time.Second)),
 	)
-	b, _, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
+	b, _, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -176,7 +183,7 @@ func TestBuildRecordsRoundTripThroughTheIndex(t *testing.T) {
 		simpleRawcall(t, "req-2", "session-a", buildTime.Add(time.Second)),
 		simpleRawcall(t, "req-3", "", buildTime.Add(2*time.Second)),
 	)
-	b, _, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
+	b, _, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -208,7 +215,7 @@ func TestBuildMasksSecretsBeforePacking(t *testing.T) {
 	rc := storedRawcall(t, "req-1", "session-a", "hash-p1",
 		`{"model":"m","messages":[{"role":"user","content":"the key is `+fakeSecret+`"}]}`,
 		`{"id":"req-1","type":"message"}`, buildTime)
-	b, _, err := batch.Build("batch-1", buildTime, "test", rawcalls(rc), batch.Run{}, mediablock.Policy{})
+	b, _, err := build("batch-1", buildTime, "test", rawcalls(rc), batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -226,7 +233,7 @@ func TestBuildPreservesThinkingSignatures(t *testing.T) {
 		`{"model":"m","messages":[{"role":"user","content":"hello"}]}`,
 		`{"id":"req-1","type":"message","content":[{"type":"thinking","thinking":"plan","signature":"`+fakeSignature+`"}]}`,
 		buildTime)
-	b, _, err := batch.Build("batch-1", buildTime, "test", rawcalls(rc), batch.Run{}, mediablock.Policy{})
+	b, _, err := build("batch-1", buildTime, "test", rawcalls(rc), batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -256,7 +263,7 @@ func TestBuildEnvelopeCarriesIdentityIndexAndRunMetadata(t *testing.T) {
 		Arch:          "amd64",
 		BuildModified: true,
 	}
-	b, _, err := batch.Build("batch-42", buildTime, "1.2.3", rawcalls(rc), run, mediablock.Policy{})
+	b, _, err := build("batch-42", buildTime, "1.2.3", rawcalls(rc), run, mediablock.Policy{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -286,7 +293,7 @@ func TestBuild_WritesTheCurrentSchemaVersion(t *testing.T) {
 	segment := storedSegment(t, "sess-1", "", 0, buildTime, `{"type":"user","message":{"role":"user","content":"hi"}}`+"\n")
 	snapshot := storedAgentXMeta(t, "sess-1", buildTime, `{"agentId":"x"}`)
 	in := spool.Entries{simpleRawcall(t, "req-1", "session-a", buildTime), segment, snapshot}
-	b, refused, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
+	b, refused, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
 	if err != nil || len(refused) != 0 {
 		t.Fatalf("Build: %v, refused %+v", err, refused)
 	}
@@ -363,7 +370,7 @@ func TestBuild_OrdersRawcallsFirstThenRecordsBySessionFileAndIndex(t *testing.T)
 	rc := simpleRawcall(t, "req-z", "session-z", later)
 
 	in := spool.Entries{rc, meta, seg2, other, sub, seg0, seg1}
-	b, _, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
+	b, _, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -381,7 +388,7 @@ func TestBuild_MasksSegmentsAndSnapshotsBeforePacking(t *testing.T) {
 		`{"type":"user","cwd":"/home/dev/proj","message":{"role":"user","content":"key `+fakeSecret+`"}}`+"\n")
 	snapshot := storedAgentXMeta(t, "sess-1", buildTime, `{"agentId":"x","note":"`+fakeSecret+`"}`)
 	in := spool.Entries{segment, snapshot}
-	b, refused, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
+	b, refused, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
 	if err != nil || len(refused) != 0 {
 		t.Fatalf("Build: %v, refused %+v", err, refused)
 	}
@@ -414,7 +421,7 @@ func TestBuild_MasksSegmentsAndSnapshotsBeforePacking(t *testing.T) {
 func TestBuild_SegmentSignatureSurvivesPacking(t *testing.T) {
 	line := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + fakeSignature + `"}]}}` + "\n"
 	in := spool.Entries{storedSegment(t, "sess-1", "", 0, buildTime, line)}
-	b, _, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
+	b, _, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -449,7 +456,7 @@ func TestBuild_RefusesRecordsItCannotReadOrMask(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			in := spool.Entries{tc.rec, good}
-			b, refused, err := batch.Build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
+			b, refused, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
 			if err != nil {
 				t.Fatalf("Build: %v", err)
 			}
@@ -460,8 +467,8 @@ func TestBuild_RefusesRecordsItCannotReadOrMask(t *testing.T) {
 				t.Fatalf("refused = %+v, want the one record", refused)
 			}
 			r := refused[0]
-			if r.ID() != tc.rec.ID || !bytes.Equal(r.Entry.Raw, tc.rec.Raw) || r.Entry.Kind != tc.rec.Kind {
-				t.Errorf("refusal = %+v, want the record carried whole with the slot it came from", r)
+			if r.ID() != tc.rec.ID || r.Entry.Kind != tc.rec.Kind {
+				t.Errorf("refusal = %+v, want the record named with the slot it came from", r)
 			}
 			if r.Err == nil || (tc.want != nil && !errors.Is(r.Err, tc.want)) {
 				t.Errorf("refusal error = %v, want %v", r.Err, tc.want)
@@ -475,7 +482,7 @@ func TestBuildPacksTheRestAndReturnsEveryRefusalAtOnce(t *testing.T) {
 	brokenTwo := spool.Entry{Kind: envelope.KindRawcall, ID: "req-broken-2", Timestamp: buildTime.Add(time.Second), Raw: []byte("{}")}
 	good := simpleRawcall(t, "req-good", "session-a", buildTime)
 
-	b, refused, err := batch.Build("batch-1", buildTime, "test", rawcalls(good, brokenOne, brokenTwo), batch.Run{}, mediablock.Policy{})
+	b, refused, err := build("batch-1", buildTime, "test", rawcalls(good, brokenOne, brokenTwo), batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -491,8 +498,8 @@ func TestBuildPacksTheRestAndReturnsEveryRefusalAtOnce(t *testing.T) {
 		if r.Err == nil {
 			t.Errorf("refusal of %s carries no cause", r.ID())
 		}
-		if len(r.Entry.Raw) == 0 || r.Entry.Kind != envelope.KindRawcall {
-			t.Errorf("refusal of %s does not carry the rawcall whole with the slot it came from", r.ID())
+		if r.Entry.Kind != envelope.KindRawcall {
+			t.Errorf("refusal of %s does not name the slot it came from", r.ID())
 		}
 	}
 	if !names["req-broken-1"] || !names["req-broken-2"] {
@@ -502,7 +509,7 @@ func TestBuildPacksTheRestAndReturnsEveryRefusalAtOnce(t *testing.T) {
 
 func TestBuildOfOnlyUnpackableRecordsReturnsNoBatchAndNoError(t *testing.T) {
 	broken := spool.Entry{Kind: envelope.KindRawcall, ID: "req-broken", Timestamp: buildTime, Raw: []byte("not a rawcall at all")}
-	b, refused, err := batch.Build("batch-1", buildTime, "test", rawcalls(broken), batch.Run{}, mediablock.Policy{})
+	b, refused, err := build("batch-1", buildTime, "test", rawcalls(broken), batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -514,15 +521,44 @@ func TestBuildOfOnlyUnpackableRecordsReturnsNoBatchAndNoError(t *testing.T) {
 	}
 }
 
-func TestBuildRefusesAnEmptyBatch(t *testing.T) {
-	if _, _, err := batch.Build("batch-1", buildTime, "test", spool.Entries{}, batch.Run{}, mediablock.Policy{}); err == nil {
-		t.Fatal("expected an error for an empty batch")
+func TestBuildOfNoRecordsIsNoBatch(t *testing.T) {
+	b, refused, err := build("batch-1", buildTime, "test", spool.Entries{}, batch.Run{}, mediablock.Policy{})
+	if err != nil || b.Envelope != nil || len(refused) != 0 {
+		t.Fatalf("Build = %+v, refused %+v, %v; want nothing at all", b, refused, err)
+	}
+}
+
+func TestBuildTakesNoRecordPastTheOneThatReachesTheLimit(t *testing.T) {
+	var in spool.Entries
+	for i := range 5 {
+		in = append(in, simpleRawcall(t, fmt.Sprintf("req-%d", i), "session-a", buildTime.Add(time.Duration(i)*time.Second)))
+	}
+	one, _, err := build("batch-1", buildTime, "test", in[:1], batch.Run{}, mediablock.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := int64(len(decompress(t, one.Records.Bytes()))) + 1
+
+	taken := 0
+	b, _, err := batch.Build("batch-1", buildTime, "test", func(yield func(spool.Entry) bool) {
+		for _, e := range in {
+			taken++
+			if !yield(e) {
+				return
+			}
+		}
+	}, limit, batch.Run{}, mediablock.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := packedIDs(b); taken != 2 || !slices.Equal(got, []string{"req-0", "req-1"}) {
+		t.Errorf("took %d record(s) and packed %v, want the two that reach the limit", taken, got)
 	}
 }
 
 func TestBuildRefusesAMissingID(t *testing.T) {
 	rc := simpleRawcall(t, "req-1", "session-a", buildTime)
-	if _, _, err := batch.Build("", buildTime, "test", rawcalls(rc), batch.Run{}, mediablock.Policy{}); err == nil {
+	if _, _, err := build("", buildTime, "test", rawcalls(rc), batch.Run{}, mediablock.Policy{}); err == nil {
 		t.Fatal("expected an error for a missing batch id")
 	}
 }
@@ -546,7 +582,7 @@ func TestBuildSessionAdjacencySurvivesALostIndex(t *testing.T) {
 	}
 
 	order := func(rcs []spool.Entry) string {
-		b, _, err := batch.Build("batch-1", buildTime, "test", rawcalls(rcs...), batch.Run{}, mediablock.Policy{})
+		b, _, err := build("batch-1", buildTime, "test", rawcalls(rcs...), batch.Run{}, mediablock.Policy{})
 		if err != nil {
 			t.Fatalf("Build: %v", err)
 		}
@@ -581,7 +617,7 @@ func TestBuildLaysTheStreamOutProxyThenSessionThenHook(t *testing.T) {
 
 	// The order given is the reverse of the order required, so the
 	// result can only come from the layout and not from the input.
-	b, refused, err := batch.Build("batch-1", buildTime, "test", rawcalls(hook, seg, rawcall), batch.Run{}, mediablock.Policy{})
+	b, refused, err := build("batch-1", buildTime, "test", rawcalls(hook, seg, rawcall), batch.Run{}, mediablock.Policy{})
 	if err != nil || len(refused) != 0 {
 		t.Fatalf("Build = %v, refused %+v", err, refused)
 	}
@@ -604,7 +640,7 @@ func TestBuildOrdersObservationsOfOneSessionByWhenTheyWereMade(t *testing.T) {
 	earlier := storedGitSnapshot(t, "s-1", "SessionStart", headA, buildTime, nil)
 	other := storedGitSnapshot(t, "s-0", "SessionStart", headA, buildTime.Add(2*time.Minute), nil)
 
-	b, refused, err := batch.Build("batch-1", buildTime, "test", rawcalls(later, other, earlier), batch.Run{}, mediablock.Policy{})
+	b, refused, err := build("batch-1", buildTime, "test", rawcalls(later, other, earlier), batch.Run{}, mediablock.Policy{})
 	if err != nil || len(refused) != 0 {
 		t.Fatalf("Build = %v, refused %+v", err, refused)
 	}
@@ -618,7 +654,7 @@ func TestBuildIndexesAnObservationWithoutTheFieldsOnlyARawcallHas(t *testing.T) 
 	const head = "d0cf90f327430f11f8a68493a58f402fa11d7c9e"
 	snap := storedGitSnapshot(t, "s-1", "SessionStart", head, buildTime, nil)
 
-	b, _, err := batch.Build("batch-1", buildTime, "test", rawcalls(snap), batch.Run{}, mediablock.Policy{})
+	b, _, err := build("batch-1", buildTime, "test", rawcalls(snap), batch.Run{}, mediablock.Policy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -639,7 +675,7 @@ func TestBuildMasksAnObservedPathAndLeavesGitsIdentifiersAlone(t *testing.T) {
 		OldBlob: strings.Repeat("0", 40),
 		NewBlob: "2394262ce26c44c0fe958c60825b1ef29d94f397",
 	}}
-	b, refused, err := batch.Build("batch-1", buildTime, "test",
+	b, refused, err := build("batch-1", buildTime, "test",
 		rawcalls(storedGitSnapshot(t, "s-1", "PostToolUse", head, buildTime, changed)), batch.Run{}, mediablock.Policy{})
 	if err != nil || len(refused) != 0 {
 		t.Fatalf("Build = %v, refused %+v", err, refused)
@@ -689,7 +725,7 @@ func TestBuild_ARawcallIsScopedByTheSessionItsRecordStatesNotByTheIndex(t *testi
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			b, refused, err := batch.Build("batch-1", buildTime, "test", c.in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
+			b, refused, err := build("batch-1", buildTime, "test", c.in, batch.Run{}, mediablock.Policy{Sent: func(string, string) bool { return false }})
 			if err != nil || len(refused) != 0 {
 				t.Fatalf("Build = %v, refused %+v", err, refused)
 			}

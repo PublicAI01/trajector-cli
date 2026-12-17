@@ -14,9 +14,11 @@ package batch
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
-	"sort"
+	"iter"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -89,7 +91,8 @@ type Batch struct {
 	// so an acknowledged upload deletes exactly what was sent. Entries
 	// are named by their spool ids: a snapshot whose id changed under
 	// redaction is indexed in the envelope by the new id and named here
-	// by the id its file has.
+	// by the id its file has. The entries carry no bytes: the spool still
+	// holds them.
 	Packed spool.Entries
 	// Originals names every image or document payload the records carry
 	// in full, by scope and digest. Once the service acknowledges the
@@ -101,7 +104,8 @@ type Batch struct {
 // that no longer reads back as what it claims to be, or that redaction
 // could not mask. Such a record cannot be attributed or masked
 // field-aware, so it must not ship. Refusal is never silent loss: the
-// entry rides out whole, so the caller decides where it waits.
+// entry is named, without its bytes, so the caller decides where the
+// stored record waits.
 type Refusal struct {
 	Entry spool.Entry
 	Err   error
@@ -110,17 +114,26 @@ type Refusal struct {
 // ID is the refused entry's spool id.
 func (r Refusal) ID() string { return r.Entry.ID }
 
-// Build packs spool entries into one batch. Every entry passes through
-// redaction before it is packed — nothing leaves this function unmasked
-// — and the stream is laid out for compression: rawcalls first, then
-// segments and snapshots, each kind grouped by its own session so
-// records whose bodies share long prefixes sit adjacent.
+// Build takes records from in until what they upload reaches limit bytes,
+// and packs them into one batch. The size of a record is its size in
+// the stream before compression, with its image and document content
+// rewritten and its text masked, so the last record taken is the only
+// one that can pass the limit. Every entry passes through redaction
+// before it is packed — nothing leaves this function unmasked — and the
+// stream is laid out for compression: rawcalls first, then segments and
+// snapshots, each kind grouped by its own session so records whose
+// bodies share long prefixes sit adjacent.
 //
-// One pass answers for every input entry: it is either packed into the
+// A rawcall's stored bytes can be many times the size of what it
+// uploads, so each one is rewritten, masked, and let go before the next
+// is taken. The other records are ordered by what their own bytes say
+// and wait until in ends; each counts for its stored size.
+//
+// One pass answers for every entry taken: it is either packed into the
 // batch or returned among the refusals, so one bad record never stops
 // or slows the rest and the caller learns of every refusal at once. The
 // error reports what failed the build itself; a zero batch with a nil
-// error means no packable entry was left.
+// error means no packable entry was taken.
 //
 // Before a record is masked, the image and document content it carries
 // is rewritten under blocks, by the one pass every kind of record goes
@@ -131,36 +144,24 @@ func (r Refusal) ID() string { return r.Entry.ID }
 // value that an earlier rawcall carried, such as the conversation
 // history each request repeats, is not scanned again. The memo is
 // dropped when Build returns.
-func Build(id string, createdAt time.Time, clientVersion string, in spool.Entries, run Run, blocks mediablock.Policy) (Batch, []Refusal, error) {
+func Build(id string, createdAt time.Time, clientVersion string, in iter.Seq[spool.Entry], limit int64, run Run, blocks mediablock.Policy) (Batch, []Refusal, error) {
 	if id == "" {
 		return Batch{}, nil, errors.New("batch: a batch needs an id")
 	}
-	if len(in) == 0 {
-		return Batch{}, nil, errors.New("batch: a batch needs at least one record")
-	}
 
 	var (
-		ready   []packable
+		packed  []packedRecord
 		refused []Refusal
+		later   []packable
+		size    int64
 	)
-	for _, e := range in {
-		p, err := read(e)
-		if err != nil {
-			refused = append(refused, Refusal{Entry: e, Err: err})
-			continue
-		}
-		ready = append(ready, p)
+	refuse := func(e spool.Entry, err error) {
+		e.Raw = nil
+		refused = append(refused, Refusal{Entry: e, Err: err})
 	}
-	sort.SliceStable(ready, func(i, j int) bool { return ready[i].at.before(ready[j].at) })
-
-	var (
-		stream bytes.Buffer
-		packed spool.Entries
-	)
-	ix := newIndex(id, createdAt, clientVersion, run)
 	pass := mediablock.NewPass(blocks)
 	rawcalls := redact.NewMasker()
-	for _, p := range ready {
+	pack := func(p packable) {
 		var rewritten mediablock.Rewritten
 		rewrite := func(masked []byte) []byte {
 			rewritten = pass.Rewrite(p.scope, masked)
@@ -168,22 +169,47 @@ func Build(id string, createdAt time.Time, clientVersion string, in spool.Entrie
 		}
 		item, masked, err := p.mask(rawcalls, rewrite)
 		if err != nil {
-			refused = append(refused, Refusal{Entry: p.entry, Err: err})
-			continue
+			refuse(p.entry, err)
+			return
 		}
 		pass.Keep(rewritten)
-		ix.add(item, int64(masked.Len()))
-		stream.Write(masked.Bytes())
-		packed = append(packed, p.entry)
+		p.entry.Raw = nil
+		packed = append(packed, packedRecord{entry: p.entry, at: p.at, item: item, masked: masked})
+		size += int64(masked.Len())
 	}
 
+	var waiting int64
+	for e := range in {
+		p, err := read(e)
+		switch {
+		case err != nil:
+			refuse(e, err)
+		case p.at.slot == rawcallSlot:
+			pack(p)
+		default:
+			later = append(later, p)
+			waiting += int64(len(e.Raw))
+		}
+		if size+waiting >= limit {
+			break
+		}
+	}
+	slices.SortStableFunc(later, func(a, b packable) int { return a.at.compare(b.at) })
+	for _, p := range later {
+		pack(p)
+	}
 	if len(packed) == 0 {
 		return Batch{}, refused, nil
 	}
+	slices.SortStableFunc(packed, func(a, b packedRecord) int { return a.at.compare(b.at) })
 
-	// The stream is assembled exclusively from RedactedBytes above, so
-	// its compressed form is still redacted data.
-	compressed, err := compress(stream.Bytes())
+	ix := newIndex(id, createdAt, clientVersion, run)
+	entries := make(spool.Entries, 0, len(packed))
+	for _, r := range packed {
+		ix.add(r.item, int64(r.masked.Len()))
+		entries = append(entries, r.entry)
+	}
+	records, err := compress(packed)
 	if err != nil {
 		return Batch{}, refused, fmt.Errorf("batch: compressing records: %w", err)
 	}
@@ -191,7 +217,15 @@ func Build(id string, createdAt time.Time, clientVersion string, in spool.Entrie
 	if err != nil {
 		return Batch{}, refused, err
 	}
-	return Batch{ID: id, Envelope: env, Records: redact.AlreadyRedacted(compressed), Packed: packed, Originals: pass.Originals()}, refused, nil
+	return Batch{ID: id, Envelope: env, Records: records, Packed: entries, Originals: pass.Originals()}, refused, nil
+}
+
+// packedRecord is one record ready for the stream.
+type packedRecord struct {
+	entry  spool.Entry
+	at     placement
+	item   IndexItem
+	masked redact.RedactedBytes
 }
 
 // The slots, in the order their records ride in the stream.
@@ -209,7 +243,9 @@ const snapshotOrder = -1
 // of its own session, so bodies that share long prefixes compress
 // together. The slot decides first, so the records of the two slots
 // never interleave, and each kind fills only the fields its own order
-// depends on.
+// depends on. Two rawcalls of one session compare equal and stay in the
+// order they were taken in: a reference must follow the original it
+// refers to, and that order is the one their images were rewritten in.
 type placement struct {
 	slot    int
 	session string
@@ -222,22 +258,22 @@ type placement struct {
 	id      string
 }
 
-func (a placement) before(b placement) bool {
-	switch {
-	case a.slot != b.slot:
-		return a.slot < b.slot
-	case a.unnamed != b.unnamed:
-		return b.unnamed
-	case a.session != b.session:
-		return a.session < b.session
-	case a.file != b.file:
-		return a.file < b.file
-	case a.index != b.index:
-		return a.index < b.index
-	case !a.when.Equal(b.when):
-		return a.when.Before(b.when)
+func (a placement) compare(b placement) int {
+	unnamedLast := func(p placement) int {
+		if p.unnamed {
+			return 1
+		}
+		return 0
 	}
-	return a.id < b.id
+	return cmp.Or(
+		cmp.Compare(a.slot, b.slot),
+		cmp.Compare(unnamedLast(a), unnamedLast(b)),
+		cmp.Compare(a.session, b.session),
+		cmp.Compare(a.file, b.file),
+		cmp.Compare(a.index, b.index),
+		a.when.Compare(b.when),
+		cmp.Compare(a.id, b.id),
+	)
 }
 
 // packable is one entry read back from its own bytes, with where it
@@ -347,7 +383,7 @@ func read(e spool.Entry) (packable, error) {
 		session := env.SessionKey()
 		return packable{
 			entry: e,
-			at:    placement{slot: rawcallSlot, session: session, unnamed: session == "", when: e.Timestamp, id: e.ID},
+			at:    placement{slot: rawcallSlot, session: session, unnamed: session == ""},
 			scope: rawcallScope(session, env.ProjectIDHash(), env.StatedTimestamp()),
 			mask: func(rawcalls *redact.Masker, rewrite func([]byte) []byte) (IndexItem, redact.RedactedBytes, error) {
 				return maskRawcall(kind, e, env, rawcalls, rewrite)
@@ -495,18 +531,22 @@ func maskGitSnapshot(kind envelope.Kind, snap envelope.GitSnapshot) (IndexItem, 
 	return sessionRecordItem(kind, masked.RecordID, masked.Capture), redact.AlreadyRedacted(data), nil
 }
 
-func compress(data []byte) ([]byte, error) {
+// compress writes the masked records as one zstd stream. It takes only
+// masked records, so what it returns is still redacted data.
+func compress(records []packedRecord) (redact.RedactedBytes, error) {
 	var buf bytes.Buffer
 	zw, err := zstd.NewWriter(&buf)
 	if err != nil {
-		return nil, err
+		return redact.RedactedBytes{}, err
 	}
-	if _, err := zw.Write(data); err != nil {
-		zw.Close()
-		return nil, err
+	for _, r := range records {
+		if _, err := zw.Write(r.masked.Bytes()); err != nil {
+			zw.Close()
+			return redact.RedactedBytes{}, err
+		}
 	}
 	if err := zw.Close(); err != nil {
-		return nil, err
+		return redact.RedactedBytes{}, err
 	}
-	return buf.Bytes(), nil
+	return redact.AlreadyRedacted(buf.Bytes()), nil
 }

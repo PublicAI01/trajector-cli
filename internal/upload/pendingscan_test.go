@@ -34,23 +34,6 @@ func writePending(t *testing.T, dir, batchID string, records ...spool.Entry) {
 	writePendingBytes(t, dir, data)
 }
 
-// TestResendPendingReadsOnlyItsOwnBatchsRecords pins the scan
-// resendPending performs.
-//
-// It used Spool.Each until 2026-09-14, which reads the bytes of every
-// rawcall on the machine to find the handful a pending lease names — up
-// to the whole quota, once a minute, for as long as the lease stands.
-// And a lease stands a long time: the failure that leaves one, a plain
-// network error on an offline machine, sets no pause at all, so the
-// cadence keeps its full minute rate.
-//
-// The observable edge of that scan is what this test drives. One rawcall
-// this machine cannot open is enough to fail the whole walk, and the
-// walk ran before the pending batch was resent — so a single unreadable
-// file anywhere in the spool blocked the resend of every pending batch
-// for good, however healthy that batch's own records were. The
-// unreadable record sorts first inside its day directory, so the old
-// code met it before it ever reached the batch it was looking for.
 func TestResendPendingReadsOnlyItsOwnBatchsRecords(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a file whatever its mode, so an unreadable record cannot be staged")
@@ -62,10 +45,8 @@ func TestResendPendingReadsOnlyItsOwnBatchsRecords(t *testing.T) {
 	writePending(t, f.dir, "b-pinned", spool.Entry{Kind: envelope.KindRawcall, ID: "req-pending"})
 	denyRead(t, f.spoolDir, "aaa-unrelated")
 
-	// The flush still stops later, when collect reaches the unreadable
-	// record on a pass that does need every record's bytes. What matters
-	// here is that the pending batch got out first instead of being held
-	// behind a record it never named.
+	// The flush still fails later, at the unreadable record, in a batch
+	// after this one.
 	res, _ := f.uploader.Flush(t.Context(), true)
 
 	if res.Batches != 1 {

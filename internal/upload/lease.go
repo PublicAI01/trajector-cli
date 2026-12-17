@@ -16,10 +16,10 @@ import (
 //     preserving them elsewhere. quarantine moves records aside whole,
 //     and release only drops the pin once nothing is left behind it.
 //
-//   - A batch id is never reused for different content: the id is
-//     minted together with its record set (openLease), a retry resumes
-//     the persisted pair verbatim (resumeLease), and every ending
-//     transition clears the pair as one — no path hands a live id to
+//   - A batch id is never reused for different content: the id and its
+//     record set are persisted as one pair before the first attempt
+//     (pin), a retry resumes that pair (resumeLease), and every ending
+//     transition clears the pair as one — no path hands an offered id to
 //     new records, so the service can treat a repeated id as a
 //     repeated batch.
 type lease struct {
@@ -32,15 +32,21 @@ type lease struct {
 	resumed bool
 }
 
-// openLease mints a fresh batch id for these records and persists the
-// pair before anything is sent. Without the persisted lease a lost
-// acknowledgement could be re-uploaded under a fresh id and ingested
-// twice; better not to start.
-func openLease(dir string, entries spool.Entries) (lease, error) {
+// newLease mints the id of a batch about to be built. Nothing is on disk
+// yet: which records the batch holds is known only once it is built, and
+// pin must follow before the batch is offered.
+func newLease(dir string) (lease, error) {
 	id, err := newBatchID()
 	if err != nil {
 		return lease{}, err
 	}
+	return lease{dir: dir, p: pending{BatchID: id}}, nil
+}
+
+// pin persists the id with the records the batch holds, before anything
+// is sent. Without the persisted lease a lost acknowledgement could be
+// re-uploaded under a fresh id and ingested twice; better not to start.
+func (l lease) pin(entries spool.Entries) error {
 	// The pending record names each record with the slot that holds it,
 	// so what the lease pinned stays one record and never an id two
 	// slots could both answer to.
@@ -48,11 +54,10 @@ func openLease(dir string, entries spool.Entries) (lease, error) {
 	for _, e := range entries {
 		records = append(records, pendingEntry{ID: e.ID, Source: e.Kind.Source, RecordKind: e.Kind.RecordKind})
 	}
-	l := lease{dir: dir, p: pending{BatchID: id, Records: records}}
-	if err := savePending(dir, l.p); err != nil {
-		return lease{}, fmt.Errorf("recording the batch before sending it: %w", err)
+	if err := savePending(l.dir, pending{BatchID: l.p.BatchID, Records: records}); err != nil {
+		return fmt.Errorf("recording the batch before sending it: %w", err)
 	}
-	return l, nil
+	return nil
 }
 
 // resumeLease reloads the persisted lease, if any, so a retry offers
