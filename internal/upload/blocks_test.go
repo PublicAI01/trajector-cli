@@ -3,6 +3,7 @@ package upload_test
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/png"
 	"os"
@@ -275,6 +276,43 @@ func TestFlush_RefersToNothingUntilAnotherServiceSaysItResolvesReferences(t *tes
 	for i, want := range []int{2, 0} {
 		if got := strings.Count(string(uploadedStream(t, reqs[i])), x); got != want {
 			t.Errorf("upload %d to the other service carried the image %d times, want %d", i+1, got, want)
+		}
+	}
+}
+
+// A handshake that an earlier build stored does not say which service it
+// came from. The next acknowledgement does.
+func TestFlush_RefersAgainOnceAServiceNamesItselfAfterAnOlderHandshake(t *testing.T) {
+	f := newFixture(t)
+	f.server.StubFunc("POST", "/v1/batches", fakeplatform.Acknowledges(platform.Handshake{BlockRefs: true}))
+	x := proxytest.ConstructedImage(t)
+	f.sentAndRepeated(t, x)
+
+	path := filepath.Join(f.dir, "handshake.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, named := stored["service_digest"]; !named {
+		t.Fatalf("stored handshake = %s, want it to name its service", data)
+	}
+	delete(stored, "service_digest")
+	if data, err = json.Marshal(stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f.uploader = f.newUploader(t)
+	for i, want := range []string{"original", "reference"} {
+		f.storeCallRepeating(t, "req-"+string(rune('3'+i)), x)
+		if got := f.uploadWith(t, x); got != want {
+			t.Fatalf("upload %d after the older handshake carried the image as %s, want %s", i+1, got, want)
 		}
 	}
 }

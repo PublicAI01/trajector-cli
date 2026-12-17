@@ -13,6 +13,8 @@ All notable changes to trajector are documented here. The format follows
   session together. Before, it filled by the size of the calls on disk,
   so in sessions that carry images most batches held one call, and with
   many sessions at once the spool could fill faster than it uploaded.
+- A batch that is sent again after you sign in again no longer carries
+  an image in full in every call that repeats it.
 
 ### Fixed
 

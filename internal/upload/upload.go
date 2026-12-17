@@ -926,16 +926,22 @@ func (u *Uploader) send(ctx context.Context, token string, l lease, waiting spoo
 // blockPolicy is what one batch does with its image and document
 // payloads. References are written only when the last acknowledgement
 // said the service puts them back — as stored, and as this process
-// received it, since storing it may have failed — and only when the record of sent
-// payloads is about the holder this batch goes to: an acknowledgement
-// has to come from that holder first, even before a batch refers
-// within itself. A retry may refer too: each of its references points
-// at a payload an acknowledged batch carried or that the retry carries
-// itself, so whichever attempt the service keeps can be read back
-// whole.
+// received it, since storing it may have failed — and only to the
+// service that said it.
+//
+// Within the batch a copy then refers to an earlier one whichever
+// account the batch goes to: the service takes a batch whole, with the
+// payload the reference points at. A reference to what an earlier batch
+// carried also needs the record of sent payloads to be about the holder
+// this batch goes to. A retry may refer as well: whichever attempt the
+// service keeps can be read back whole.
 func (u *Uploader) blockPolicy(holder string) mediablock.Policy {
 	policy := mediablock.Policy{Omit: u.deps.OmitImagesAndDocuments()}
-	if sent := u.sentBlocks(); !u.refsWithheld && LoadHandshake(u.deps.Dir).BlockRefs && sent.Holder == holder {
+	if u.refsWithheld || !resolvesRefs(u.deps.Dir, u.deps.Service.BaseURL()) {
+		return policy
+	}
+	policy.Sent = func(string, string) bool { return false }
+	if sent := u.sentBlocks(); sent.Holder == holder {
 		policy.Sent = sent.has
 	}
 	return policy
@@ -1201,8 +1207,9 @@ func (u *Uploader) applyHandshake(h platform.Handshake) {
 	merged := mergeAck(LoadHandshake(u.deps.Dir), h)
 	u.deps.Spool.SetQuota(merged.SpoolQuotaBytes)
 	if err := saveHandshake(u.deps.Dir, storedHandshake{
-		Handshake:  merged,
-		ReceivedAt: u.deps.Now().UTC(),
+		Handshake:     merged,
+		ServiceDigest: serviceDigest(u.deps.Service.BaseURL()),
+		ReceivedAt:    u.deps.Now().UTC(),
 	}); err != nil {
 		u.deps.Logf("upload: persisting the service handshake: %v", err)
 	}

@@ -310,13 +310,15 @@ reference that cannot be resolved. A reference is only to a copy of
 the same session as the service groups records, or of a part of that
 session: a rawcall refers within its session identity, project and
 UTC date, and a rawcall that states no session identity refers to
-nothing. The record is only read for the service address and the
-device token it was written under, and signing out, pairing again, a
-request to delete uploaded data, and a new epoch that the service
-states after it deleted data on its own side make it useless. An
-acknowledgement that withholds its word on references is not taken to
-hold what its batch carried. Each of them costs copies sent again and
-never a reference to content the service no longer holds.
+nothing. Within one batch a copy may refer to an earlier one whichever
+account takes it, because the service takes a batch whole. The record is
+only read for the service address and the device token it was written
+under, and signing out, pairing again, a request to delete uploaded
+data, and a new epoch that the service states after it deleted data on
+its own side make it useless. An acknowledgement that withholds its word
+on references is not taken to hold what its batch carried. Each of them
+costs copies sent again and never a reference to content the service no
+longer holds.
 
 The key rules are strict because they guard against double counting and
 data loss:

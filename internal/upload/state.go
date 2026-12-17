@@ -1,6 +1,8 @@
 package upload
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -115,6 +117,9 @@ type State struct {
 // service has demonstrated it will accept.
 type storedHandshake struct {
 	platform.Handshake
+	// ServiceDigest names the service whose acknowledgement this is. It
+	// is a digest because the file goes into diagnostic archives.
+	ServiceDigest string `json:"service_digest,omitempty"`
 	// UpgradeMessage is what the service said when it last refused this
 	// client's version. It sits beside the handshake rather than inside
 	// it because it arrives on a 426, not on an acknowledgement.
@@ -302,13 +307,26 @@ func loadBackoff(dir string, now time.Time) (Standing, bool) {
 	return h.backoff(now)
 }
 
+// resolvesRefs reports whether the last acknowledgement said that the
+// service puts references back, and came from this service.
+func resolvesRefs(dir, service string) bool {
+	var h storedHandshake
+	readJSON(filepath.Join(dir, handshakeName), &h)
+	return h.BlockRefs && h.ServiceDigest == serviceDigest(service)
+}
+
+func serviceDigest(service string) string {
+	sum := sha256.Sum256([]byte(service))
+	return hex.EncodeToString(sum[:])
+}
+
 func saveHandshake(dir string, h storedHandshake) error {
 	return writeJSON(filepath.Join(dir, handshakeName), h)
 }
 
 // handshakeSource is what a handshake update arrived in. The service
-// states its epoch only in an acknowledgement; a refusal says nothing
-// about the service's data.
+// states what it does with references, and its epoch, only in an
+// acknowledgement; a refusal says nothing about the service's data.
 type handshakeSource int
 
 const (
@@ -334,17 +352,16 @@ func mergeRefusal(stored, refusal platform.Handshake) platform.Handshake {
 // mergeRefusal, or the file would mean different things depending on
 // who wrote it last.
 //
-// BlockRefs and BlockRefsEpoch are never left alone: the latest word
-// stands. Silence about BlockRefs means the service does not put
-// references back, so a service that stops saying it stops receiving
-// them; silence about BlockRefsEpoch is an epoch of its own, so a
-// service that stops saying it makes the record of sent payloads
-// useless rather than trusted. Only an acknowledgement has a word about
-// the epoch: a refusal stops references until the next acknowledgement
-// and keeps the stored epoch.
+// BlockRefs and BlockRefsEpoch are never left alone by an
+// acknowledgement: the latest word stands. Silence about BlockRefs means
+// the service does not put references back, so a service that stops
+// saying it stops receiving them; silence about BlockRefsEpoch is an
+// epoch of its own, so a service that stops saying it makes the record
+// of sent payloads useless rather than trusted. A refusal has no word
+// about either.
 func mergeHandshake(stored, update platform.Handshake, from handshakeSource) platform.Handshake {
-	stored.BlockRefs = update.BlockRefs
 	if from == fromAck {
+		stored.BlockRefs = update.BlockRefs
 		stored.BlockRefsEpoch = update.BlockRefsEpoch
 	}
 	if update.MinClientVersion != "" {
