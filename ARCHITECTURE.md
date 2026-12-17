@@ -294,8 +294,9 @@ the images of its session is stored many times larger than it uploads.
 A batch also ends at 30 MiB counted as if it had to carry each of its
 images once itself: sent again under another sign-in, it can no longer
 refer to what earlier batches carried, and it must still fit one
-request. Each call is read, rewritten and let go before the next is
-read.
+request. A record that would take a batch past 96 MiB, counted the same
+way, waits for the next batch, unless it is the first. Each call is
+read, rewritten and let go before the next is read.
 
 Image and document content is not text, so redaction cannot look into
 it. Before redaction, one pass that every kind of record goes through
@@ -340,9 +341,14 @@ data loss:
   (426) pauses automatic uploads until upgrade, a data-authorization
   gate (451) pauses them until the account's authorization is complete
   and sets nothing aside, rate limiting honors Retry-After (capped at
-  one hour). Any other 4xx quarantines the batch locally — visible in
-  status and doctor, recoverable with
-  `trajector doctor requeue`, and deleted only when the user says so:
+  one hour). Any other 4xx quarantines the batch locally. A batch that
+  comes to more than 96 MiB before compression is quarantined without
+  being sent: a retry can grow to that when it has to carry its images
+  itself, because between the attempts the service address changed, the
+  stored handshake was lost, or image upload was turned on, and a
+  single record can be that large. Both are visible in status and
+  doctor, can be put back with
+  `trajector doctor requeue`, and are deleted only when the user says so:
   `trajector doctor discard` or consent withdrawal.
 
 ## Self-healing and observability

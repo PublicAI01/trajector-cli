@@ -323,18 +323,22 @@ func doctorRejected(f *Findings, d Diagnosis) {
 	}
 	f.ProblemFix(quarantineHeadline(d.Rejected), quarantineWhy, quarantineFix)
 	f.Detailf("%s", quarantineAllNote)
-	refused, unreadable := false, false
+	intact, unreadable := false, false
 	for _, b := range d.Rejected {
 		line := fmt.Sprintf("%s: %d record(s)", b.BatchID, b.Records)
 		when := ""
 		if !b.Reason.At.IsZero() {
 			when = " " + b.Reason.At.UTC().Format(time.RFC3339)
 		}
-		if b.Reason.Cause == upload.CauseUnreadable {
+		switch b.Reason.Cause {
+		case upload.CauseUnreadable:
 			unreadable = true
 			line += ", set aside" + when + " — never sent: unreadable in the spool"
-		} else {
-			refused = true
+		case upload.CauseTooLarge:
+			intact = true
+			line += ", set aside" + when + " — too large to send as one batch"
+		default:
+			intact = true
 			if when != "" {
 				line += ", rejected" + when
 			}
@@ -344,7 +348,7 @@ func doctorRejected(f *Findings, d Diagnosis) {
 		}
 		f.Detailf("%s", line)
 	}
-	if refused {
+	if intact {
 		f.Detailf("Requeue uploads them again; `trajector doctor discard <batch-id>` (or `--all`) deletes them for good.")
 	}
 	if unreadable {
@@ -507,7 +511,7 @@ func droppedSentences(d DroppedState) []string {
 // batch at once is stated below the fix rather than on it: that line is
 // copied whole, so it holds a command and nothing else.
 const (
-	quarantineWhy     = "the service refused them or this machine could not read them, and neither is retried on its own"
+	quarantineWhy     = "the service refused them, or this machine could not read them or found a batch too large to send, and none is retried on its own"
 	quarantineFix     = fixDoctor + " requeue <batch-id>"
 	quarantineAllNote = "Name --all in place of a batch id to take every quarantined batch at once."
 )

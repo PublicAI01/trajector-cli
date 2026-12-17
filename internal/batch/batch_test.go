@@ -555,6 +555,58 @@ func TestBuildTakesNoRecordPastTheOneThatReachesTheLimit(t *testing.T) {
 	}
 }
 
+func TestBuildLeavesARecordThatWouldTakeTheBatchPastTheMostItMayHold(t *testing.T) {
+	call := func(id string, size int) spool.Entry {
+		return storedRawcall(t, id, "", "hash-p1", `{"model":"m","messages":[{"role":"user","content":"`+strings.Repeat("word ", size/5)+`"}]}`,
+			`{"id":"`+id+`","type":"message"}`, buildTime)
+	}
+	const most = 50_000
+	small, large, small2 := call("req-1", 10_000), call("req-2", 60_000), call("req-3", 10_000)
+	for name, tc := range map[string]struct {
+		in   spool.Entries
+		want []string
+	}{
+		"behind a smaller one": {in: rawcalls(small, large, small2), want: []string{"req-1"}},
+		"alone":                {in: rawcalls(large, small), want: []string{"req-2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, refused, err := batch.Build("batch-1", buildTime, "test", slices.Values(tc.in), batch.Limits{Most: most}, batch.Run{}, mediablock.Policy{})
+			if err != nil || len(refused) != 0 {
+				t.Fatalf("Build = %v with refusals %v, want neither", err, refused)
+			}
+			if got := packedIDs(b); !slices.Equal(got, tc.want) {
+				t.Errorf("packed %v, want %v", got, tc.want)
+			}
+			if got := int64(len(decompress(t, b.Records.Bytes()))); b.Size != got {
+				t.Errorf("Size = %d, want the %d bytes of the stream", b.Size, got)
+			}
+		})
+	}
+}
+
+func TestBuildLeavesASessionRecordThatMaskingTakesPastTheMostTheBatchMayHold(t *testing.T) {
+	secrets := strings.Repeat(`{"db_password":"q7w2"}`+"\n", 400)
+	in := rawcalls(
+		storedSegment(t, "session-a", "a.jsonl", 0, buildTime, secrets),
+		storedSegment(t, "session-a", "a.jsonl", 1, buildTime, secrets))
+	whole, _, err := build("batch-1", buildTime, "test", in, batch.Run{}, mediablock.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := int64(len(in[0].Raw) + len(in[1].Raw))
+	if whole.Size <= stored {
+		t.Fatalf("precondition: masked, the two come to %d bytes, want more than the %d stored", whole.Size, stored)
+	}
+
+	b, refused, err := batch.Build("batch-1", buildTime, "test", slices.Values(in), batch.Limits{Most: stored}, batch.Run{}, mediablock.Policy{})
+	if err != nil || len(refused) != 0 {
+		t.Fatalf("Build = %v with refusals %v, want neither", err, refused)
+	}
+	if got, want := packedIDs(b), []string{in[0].ID}; !slices.Equal(got, want) {
+		t.Errorf("packed %v, want %v", got, want)
+	}
+}
+
 func TestBuildRefusesAMissingID(t *testing.T) {
 	rc := simpleRawcall(t, "req-1", "session-a", buildTime)
 	if _, _, err := build("", buildTime, "test", rawcalls(rc), batch.Run{}, mediablock.Policy{}); err == nil {

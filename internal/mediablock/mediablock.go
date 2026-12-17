@@ -112,6 +112,16 @@ type Rewritten struct {
 	elsewhere map[string]int
 }
 
+// ElsewhereBytes is the size of the payloads the record refers to
+// without carrying them.
+func (r Rewritten) ElsewhereBytes() int64 {
+	var total int64
+	for _, size := range r.elsewhere {
+		total += int64(size)
+	}
+	return total
+}
+
 // Rewrite rewrites the payloads of one record. scope names the session
 // the record belongs to, in a spelling that also names which recording
 // path read it; an empty scope never gets a reference. data is JSON

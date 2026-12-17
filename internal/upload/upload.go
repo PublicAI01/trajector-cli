@@ -37,6 +37,9 @@ const (
 	// small enough for one request, with room for the record that passes
 	// the limit.
 	maxAloneBytes int64 = 30 << 20
+	// maxBatchBytes is the most one batch may come to before compression.
+	// A larger one is set aside on this machine instead of sent.
+	maxBatchBytes int64 = 96 << 20
 	// The records read from session files leave on thresholds of their
 	// own, far below the ones for recorded calls: they describe a
 	// session still running, so they leave while it runs.
@@ -663,7 +666,7 @@ func (u *Uploader) flush(ctx context.Context, mode flushMode, deadline time.Time
 		if err != nil {
 			return res, fmt.Errorf("upload: %w", err)
 		}
-		found, err := u.send(ctx, token, l, inSendingOrder(waiting), batch.Limits{Uploaded: flushBytes, Alone: maxAloneBytes}, &res, deadline)
+		found, err := u.send(ctx, token, l, inSendingOrder(waiting), batch.Limits{Uploaded: flushBytes, Alone: maxAloneBytes, Most: maxBatchBytes}, &res, deadline)
 		if err != nil {
 			return res, err
 		}
@@ -861,6 +864,11 @@ func (u *Uploader) send(ctx context.Context, token string, l lease, waiting spoo
 		if err := l.pin(b.Packed); err != nil {
 			return true, fmt.Errorf("upload: %w", err)
 		}
+	}
+	if b.Size > maxBatchBytes {
+		details := fmt.Sprintf("%d MiB before compression, and one batch may hold %d", (b.Size+1<<20-1)>>20, maxBatchBytes>>20)
+		res.Disposition, err = u.setBatchAside(l, b.Packed, CauseTooLarge, details)
+		return true, err
 	}
 	// One attempt's budget normally scales with the batch and with the
 	// attempts that timed out before it, up to a cap wide enough for a
@@ -1177,18 +1185,7 @@ func (u *Uploader) settleFailure(token string, l lease, packed spool.Entries, er
 		if rejected.Details != "" {
 			details += ": " + rejected.Details
 		}
-		rej := Rejection{BatchID: id, Records: len(packed), Cause: CauseRefused, Details: details, At: u.deps.Now().UTC()}
-		moved, qerr := l.quarantine(u.deps.RejectedDir, u.deps.Spool, rej, packed)
-		if !moved {
-			// Nothing moved, so the lease stands: the next flush hits the
-			// same rejection and tries the move again under the same id.
-			return RetrySameID, fmt.Errorf("upload: batch %s was rejected and could not be set aside: %v (%w)", id, qerr, err)
-		}
-		if qerr != nil {
-			return Quarantine, fmt.Errorf("upload: releasing rejected batch %s: %w", id, qerr)
-		}
-		u.noteRejection(rej)
-		return Quarantine, &rejectedError{rej: rej, dir: filepath.Join(u.deps.RejectedDir, id)}
+		return u.setBatchAside(l, packed, CauseRefused, details)
 	}
 	// A 5xx, a refused or reset connection, a name that did not resolve,
 	// an error on this machine before the request was sent, a 2xx that
@@ -1199,6 +1196,22 @@ func (u *Uploader) settleFailure(token string, l lease, packed spool.Entries, er
 	pause := doublingBackoff(u.failures)
 	u.noteBackoff(AttemptFailed, u.deps.Now().Add(pause))
 	return RetrySameID, fmt.Errorf("upload: batch %s: %w; the next attempt waits %s", id, err, pause)
+}
+
+func (u *Uploader) setBatchAside(l lease, packed spool.Entries, cause Cause, details string) (Disposition, error) {
+	rej := Rejection{BatchID: l.id(), Records: len(packed), Cause: cause, Details: details, At: u.deps.Now().UTC()}
+	aside := &rejectedError{rej: rej, dir: filepath.Join(u.deps.RejectedDir, rej.BatchID)}
+	moved, err := l.quarantine(u.deps.RejectedDir, u.deps.Spool, rej, packed)
+	if !moved {
+		// The lease stands: the next flush meets the same answer and
+		// tries the move again under the same id.
+		return RetrySameID, fmt.Errorf("upload: batch %s (%s) could not be set aside: %w", rej.BatchID, details, err)
+	}
+	if err != nil {
+		return Quarantine, fmt.Errorf("upload: releasing batch %s after setting it aside: %w", rej.BatchID, err)
+	}
+	u.noteRejection(rej)
+	return Quarantine, aside
 }
 
 // applyHandshake persists what the service said and puts the spool

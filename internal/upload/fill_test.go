@@ -429,6 +429,72 @@ func TestFlush_AFlushSizePastTheMostABatchMayCarryDoesNotRaiseIt(t *testing.T) {
 	}
 }
 
+func TestFlush_ARetryPastTheMostOneBatchMayHoldIsKeptOnTheDeviceAndGoesOutAfterARequeue(t *testing.T) {
+	const imageBytes, calls = 12 << 20, 9
+	f := newFixture(t)
+	ack := fakeplatform.Acknowledges(platform.Handshake{BlockRefs: true})
+	f.server.StubFunc("POST", "/v1/batches", ack)
+	f.server.StubFunc("POST", "/v1/batches", ack)
+	f.server.Stub("POST", "/v1/batches", fakeplatform.JSON(503, map[string]any{"error": "down"}))
+	f.server.StubFunc("POST", "/v1/batches", ack)
+	x := imageText("A", imageBytes)
+	f.sendEarlierCalls(t, x)
+	var stored []string
+	for i := range calls {
+		id := fmt.Sprintf("a-%d", i+1)
+		f.storeSessionCall(t, id, "a", f.now.Add(time.Duration(i+1)*time.Second), x)
+		stored = append(stored, id)
+	}
+	if _, err := f.uploader.Flush(t.Context(), true); err == nil {
+		t.Fatal("the flush against a failing service did not fail")
+	}
+	if err := os.Remove(filepath.Join(f.dir, "handshake.json")); err != nil {
+		t.Fatal(err)
+	}
+	known := len(f.server.Requests())
+
+	res, err := f.newUploader(t).Flush(t.Context(), true)
+	if err == nil || res.Outcome != upload.Rejected {
+		t.Errorf("Flush = %+v, %v; want the batch reported as set aside", res, err)
+	}
+	if got := len(f.server.Requests()) - known; got != 0 {
+		t.Errorf("%d requests went out, want none", got)
+	}
+	batches, err := upload.ListRejected(f.rejected)
+	if err != nil || len(batches) != 1 || batches[0].Records != calls || batches[0].Reason.Cause != upload.CauseTooLarge {
+		t.Fatalf("set aside = %+v, %v; want one batch of %d records, too large", batches, err, calls)
+	}
+
+	if _, _, err := upload.Requeue(f.rejected, f.spool, batches[0].BatchID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.newUploader(t).Flush(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	wantEachSentOnce(t, f.uploadedSince(t, known), stored)
+}
+
+func TestFlush_ACallThatDoesNotFitBesideAnotherGoesInTheNextBatch(t *testing.T) {
+	f := newFixture(t)
+	f.server.StubFunc("POST", "/v1/batches", fakeplatform.Acknowledges(platform.Handshake{FlushBytes: 30 << 20}))
+	f.storeSessionCall(t, "warm-0", "warm", f.now)
+	if _, err := f.uploader.Flush(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	known := len(f.server.Requests())
+	f.storeSessionCall(t, "a-1", "a", f.now, imageText("A", 25<<20))
+	f.storeSessionCall(t, "b-1", "b", f.now.Add(time.Second), imageText("B", 75<<20))
+	if _, err := f.uploader.Flush(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	batches := f.uploadedSince(t, known)
+	wantEachSentOnce(t, batches, []string{"a-1", "b-1"})
+	if len(batches) != 2 {
+		t.Errorf("sent %d batches, want one for each call", len(batches))
+	}
+}
+
 func TestFlush_SendsRecordsTheDayIndexDoesNotName(t *testing.T) {
 	f := newFixture(t)
 	f.server.StubFunc("POST", "/v1/batches", fakeplatform.Acknowledges(platform.Handshake{}))

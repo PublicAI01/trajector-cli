@@ -223,6 +223,22 @@ func TestBuild_CountsEachImageAnEarlierBatchCarriedOnceTowardsWhatItUploadsAlone
 	}
 }
 
+func TestBuild_CountsAnImageAnEarlierBatchCarriedTowardsTheMostABatchMayHold(t *testing.T) {
+	const imageBytes = 100_000
+	var in spool.Entries
+	for i, s := range []string{"a", "b", "c"} {
+		in = append(in, callWithImage(t, fmt.Sprintf("req-%d", i), s, strings.Repeat(strings.ToUpper(s), imageBytes), buildTime.Add(time.Duration(i)*time.Second)))
+	}
+	sent := func(string, string) bool { return true }
+	b, _, err := batch.Build("batch-1", buildTime, "test", slices.Values(in), batch.Limits{Most: 5 * imageBytes / 2}, batch.Run{}, mediablock.Policy{Sent: sent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := packedIDs(b); !slices.Equal(got, []string{"req-0", "req-1"}) {
+		t.Errorf("packed %v, want the two whose images fit together", got)
+	}
+}
+
 // noisyPNG is a constructed image whose base64 reads as random text,
 // the kind the entropy layer masks parts of when it scans it.
 func noisyPNG(t *testing.T) string {

@@ -45,6 +45,20 @@ func TestRequeueMovesABatchBackIntoTheSpool(t *testing.T) {
 	}
 }
 
+func TestRequeueDoesNotCallABatchThisMachineNeverSentRejected(t *testing.T) {
+	e := newEnv(t)
+	e.sandbox.QuarantineBatch(
+		proxytest.Rejection{BatchID: "b-large", Cause: proxytest.CauseTooLarge, Details: "108 MiB before compression, and one batch may hold 96"},
+		map[string][]byte{"req-1": spooledEnvelope(t, "req-1", e.deps.Now())})
+
+	if err := e.machine().RequeueRejected("b-large", false, e.io()); err != nil {
+		t.Fatalf("requeue: %v\nstdout: %s", err, e.stdout)
+	}
+	if want := "from batch b-large (set aside as: 108 MiB before compression, and one batch may hold 96)."; !strings.Contains(e.stdout.String(), want) {
+		t.Errorf("output = %q, want it to contain %q", e.stdout, want)
+	}
+}
+
 func TestRequeueAllHandlesEveryBatch(t *testing.T) {
 	e := newEnv(t)
 	at := e.deps.Now()

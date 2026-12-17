@@ -94,6 +94,18 @@ func TestDoctorOffersNoRequeueForRecordsItSetAsideItself(t *testing.T) {
 	rejects(t, "doctor", out, "to upload them again")
 }
 
+func TestDoctorOffersARequeueForABatchTooLargeToSend(t *testing.T) {
+	d := device()
+	d.Rejected = []upload.RejectedBatch{{
+		BatchID: "b-large",
+		Records: 9,
+		Reason:  upload.Rejection{Cause: upload.CauseTooLarge},
+	}}
+
+	_, out := doctorText(d)
+	wants(t, "doctor", out, "b-large: 9 record(s), set aside — too large to send as one batch", "Requeue uploads them again")
+}
+
 func TestDoctorReportsRejectedBatchesItCannotRead(t *testing.T) {
 	d := device()
 	d.RejectedErr = errors.New("not a directory")

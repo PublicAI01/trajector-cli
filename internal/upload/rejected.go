@@ -16,11 +16,9 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/spool"
 )
 
-// The rejected store holds records no upload can carry: records of
-// batches the service refused as unacceptable, and records this machine
-// set aside itself because they no longer read back as what they claim
-// to be or could not be masked. Both are moved out of the spool so one
-// bad batch or one unreadable file cannot block every upload behind it.
+// The rejected store holds records set aside for one of the causes
+// below, out of the spool so one bad batch or one unreadable file cannot
+// block every upload behind it.
 // Rawcalls and every record of the second slot share one layout, since
 // every record declares its own kind; a requeue reads that declaration
 // to return each record to its slot. The layout is a documented product
@@ -68,6 +66,11 @@ const (
 	// so they can never re-enter a spool whose index derives from the
 	// record: discard is their only exit.
 	CauseUnreadable Cause = "unreadable"
+	// CauseTooLarge: this machine did not send the batch, because it came
+	// to more than one batch may hold. Its records are intact and may be
+	// requeued: the next flush packs them anew, into several batches where
+	// there are several records. A record too large by itself comes back.
+	CauseTooLarge Cause = "too_large"
 )
 
 // Rejection describes one rejected batch, both inside reason.json and
@@ -91,9 +94,11 @@ func readReason(path string) Rejection {
 	var rej Rejection
 	readJSON(path, &rej)
 	rej.Details = platform.SafeServiceText(rej.Details)
-	// A cause outside the two-valued set is a hand-edited file; it reads
-	// as the zero value rather than as a third meaning.
-	if rej.Cause != CauseRefused && rej.Cause != CauseUnreadable {
+	// A cause outside the set is a hand-edited file; it reads as the
+	// zero value rather than as a meaning of its own.
+	switch rej.Cause {
+	case CauseRefused, CauseUnreadable, CauseTooLarge:
+	default:
 		rej.Cause = ""
 	}
 	return rej
@@ -464,14 +469,19 @@ func Discard(rejectedDir, batchID string) (Rejection, int, error) {
 	return rej, records, nil
 }
 
-// rejectedError is what a flush returns after quarantining a batch: the
-// flush stops, but the queue behind the batch is no longer blocked.
+// rejectedError is what a flush returns after it set a whole batch
+// aside: the flush stops, but the queue behind the batch is no longer
+// blocked.
 type rejectedError struct {
 	rej Rejection
 	dir string
 }
 
 func (e *rejectedError) Error() string {
+	if e.rej.Cause == CauseTooLarge {
+		return fmt.Sprintf("batch %s is too large to send; %d record(s) moved to %s and will not be retried automatically (%s)",
+			e.rej.BatchID, e.rej.Records, e.dir, e.rej.Details)
+	}
 	return fmt.Sprintf("the service rejected batch %s; %d record(s) moved to %s and will not be retried automatically (%s)",
 		e.rej.BatchID, e.rej.Records, e.dir, e.rej.Details)
 }

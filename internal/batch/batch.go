@@ -87,6 +87,8 @@ type Batch struct {
 	// type carries the proof from the redaction pass to the network exit:
 	// nothing else can flow into an upload.
 	Records redact.RedactedBytes
+	// Size is how many bytes Records comes to before compression.
+	Size int64
 	// Packed is every spool entry this batch carries, in stream order,
 	// so an acknowledged upload deletes exactly what was sent. Entries
 	// are named by their spool ids: a snapshot whose id changed under
@@ -123,6 +125,9 @@ type Limits struct {
 	// itself, as when it is sent again to a holder that has none of the
 	// payloads earlier batches carried.
 	Alone int64
+	// Most is counted as for Alone. A record that would take the batch
+	// past it is left for the next batch, unless the batch has no other.
+	Most int64
 }
 
 func (l Limits) reached(uploaded, alone int64) bool {
@@ -144,9 +149,10 @@ func (l Limits) reached(uploaded, alone int64) bool {
 // is taken. The other records are ordered by what their own bytes say
 // and wait until in ends; each counts for its stored size.
 //
-// One pass answers for every entry taken: it is either packed into the
-// batch or returned among the refusals, so one bad record never stops
-// or slows the rest and the caller learns of every refusal at once. The
+// One pass answers for every entry taken: it is packed into the batch,
+// returned among the refusals, or, past limits.Most, in neither and left
+// for the next batch. One bad record never stops or slows the rest, and
+// the caller learns of every refusal at once. The
 // error reports what failed the build itself; a zero batch with a nil
 // error means no packable entry was taken.
 //
@@ -176,7 +182,12 @@ func Build(id string, createdAt time.Time, clientVersion string, in iter.Seq[spo
 	}
 	pass := mediablock.NewPass(blocks)
 	rawcalls := redact.NewMasker()
-	pack := func(p packable) {
+	var waiting int64
+	fits := func(uploaded, elsewhere int64) bool {
+		alone := size + waiting + pass.ElsewhereBytes() + uploaded + elsewhere
+		return limits.Most <= 0 || alone <= limits.Most || len(packed) == 0 && waiting == 0
+	}
+	pack := func(p packable) (left bool) {
 		var rewritten mediablock.Rewritten
 		rewrite := func(masked []byte) []byte {
 			rewritten = pass.Rewrite(p.scope, masked)
@@ -185,33 +196,45 @@ func Build(id string, createdAt time.Time, clientVersion string, in iter.Seq[spo
 		item, masked, err := p.mask(rawcalls, rewrite)
 		if err != nil {
 			refuse(p.entry, err)
-			return
+			return false
+		}
+		if !fits(int64(masked.Len()), rewritten.ElsewhereBytes()) {
+			return true
 		}
 		pass.Keep(rewritten)
 		p.entry.Raw = nil
 		packed = append(packed, packedRecord{entry: p.entry, at: p.at, item: item, masked: masked})
 		size += int64(masked.Len())
+		return false
 	}
 
-	var waiting int64
 	for e := range in {
 		p, err := read(e)
+		left := false
 		switch {
 		case err != nil:
 			refuse(e, err)
 		case p.at.slot == rawcallSlot:
-			pack(p)
+			left = pack(p)
+		case !fits(int64(len(e.Raw)), 0):
+			left = true
 		default:
 			later = append(later, p)
 			waiting += int64(len(e.Raw))
+		}
+		if left {
+			break
 		}
 		if uploaded := size + waiting; limits.reached(uploaded, uploaded+pass.ElsewhereBytes()) {
 			break
 		}
 	}
 	slices.SortStableFunc(later, func(a, b packable) int { return a.at.compare(b.at) })
+	waiting = 0
 	for _, p := range later {
-		pack(p)
+		if left := pack(p); left {
+			break
+		}
 	}
 	if len(packed) == 0 {
 		return Batch{}, refused, nil
@@ -232,7 +255,7 @@ func Build(id string, createdAt time.Time, clientVersion string, in iter.Seq[spo
 	if err != nil {
 		return Batch{}, refused, err
 	}
-	return Batch{ID: id, Envelope: env, Records: records, Packed: entries, Originals: pass.Originals()}, refused, nil
+	return Batch{ID: id, Envelope: env, Records: records, Size: size, Packed: entries, Originals: pass.Originals()}, refused, nil
 }
 
 // packedRecord is one record ready for the stream.

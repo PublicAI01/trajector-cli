@@ -72,5 +72,8 @@ func rejectionSuffix(rej upload.Rejection) string {
 	if rej.Details == "" {
 		return ""
 	}
+	if rej.Cause == upload.CauseTooLarge || rej.Cause == upload.CauseUnreadable {
+		return fmt.Sprintf(" (set aside as: %s)", rej.Details)
+	}
 	return fmt.Sprintf(" (rejected as: %s)", rej.Details)
 }
