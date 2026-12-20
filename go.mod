@@ -7,8 +7,8 @@ toolchain go1.27.5
 require (
 	github.com/betterleaks/betterleaks v1.10.1
 	github.com/klauspost/compress v1.20.5
-	github.com/zalando/go-keyring v0.2.8
-	golang.org/x/text v0.44.0
+	github.com/zalando/go-keyring v0.2.9
+	golang.org/x/text v0.45.0
 )
 
 require (
