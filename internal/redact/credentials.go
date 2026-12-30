@@ -630,15 +630,25 @@ func unquotedValue(s string, start, end int) (int, int) {
 	return start, start + len(trimValueClosers(s[start:end]))
 }
 
+type keyedVerdict int
+
+const (
+	notSecret keyedVerdict = iota
+	secretByShape
+	secretByLogin
+)
+
 // detectKeyedCredentials returns the regions of the keyed credentials
-// and login passwords in s. A value that is masked hides the keys inside
-// it; the keys inside any other value are judged on their own.
+// and login passwords in s. A value masked for its shape hides the keys
+// inside it; the keys inside any other value are judged on their own. That
+// includes a login password: little is asked of one, so what reads as one
+// may run into the next key, as in `password: hunter2,api_key: …`.
 func detectKeyedCredentials(s string) []taggedRegion {
 	values := findKeyedValues(s)
 	if len(values) == 0 {
 		return nil
 	}
-	secret := make([]bool, len(values))
+	verdicts := make([]keyedVerdict, len(values))
 	var hosts *hostLines
 	// Nested unquoted values share an end, and their shape is read back
 	// from it, so the last value comes first. A quoted value among them
@@ -657,7 +667,7 @@ func detectKeyedCredentials(s string) []taggedRegion {
 		}
 		shape.readBackTo(m.secretStart)
 		if m.class.holdsSecret(shape) {
-			secret[i] = true
+			verdicts[i] = secretByShape
 			continue
 		}
 		// A quoted key is a JSON spelling, and the document walk owns the
@@ -670,14 +680,19 @@ func detectKeyedCredentials(s string) []taggedRegion {
 		if hosts == nil {
 			hosts = findHostLines(s)
 		}
-		secret[i] = hosts.near(m.keyStart)
+		if hosts.near(m.keyStart) {
+			verdicts[i] = secretByLogin
+		}
 	}
 
 	var regions []taggedRegion
 	from := 0
 	for i, m := range values {
-		if secret[i] && m.separator >= from {
-			regions = append(regions, taggedRegion{region: region{m.secretStart, m.secretEnd}})
+		if verdicts[i] == notSecret || m.separator < from {
+			continue
+		}
+		regions = append(regions, taggedRegion{region: region{m.secretStart, m.secretEnd}})
+		if verdicts[i] == secretByShape {
 			from = m.valueEnd
 		}
 	}

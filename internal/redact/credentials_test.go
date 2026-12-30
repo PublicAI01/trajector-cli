@@ -201,6 +201,16 @@ func TestSecretInsideTheValueOfAnotherKeyIsRedacted(t *testing.T) {
 	t.Parallel()
 	assertFieldRedactionCases(t, []stringRedactionCase{
 		{
+			name:  "secret key after a login password with no space between",
+			input: "host: 10.0.0.1\nauth: {password: hunter2,api_key: " + fakeAlnum20 + "}",
+			want:  "host: 10.0.0.1\nauth: {password: REDACTED REDACTED}",
+		},
+		{
+			name:  "secret key inside a login password",
+			input: "host: 10.0.0.1\npassword: hunter2:api_key:" + fakeAlnum20,
+			want:  "host: 10.0.0.1\npassword: REDACTED",
+		},
+		{
 			name:  "one secret key after another",
 			input: "token: api_key: " + fakeAlnum20,
 			want:  "token: api_key: REDACTED",
