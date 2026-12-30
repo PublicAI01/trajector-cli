@@ -166,6 +166,17 @@ var placeholderSecretValues = func() map[string]struct{} {
 	return out
 }()
 
+// placeholderMaxLength is the length of the longest of
+// placeholderSecretValues. Past it a value is not lowercased to be looked
+// up: a verdict may be asked of every suffix of one long text.
+var placeholderMaxLength = func() int {
+	longest := 0
+	for v := range placeholderSecretValues {
+		longest = max(longest, len(v))
+	}
+	return longest
+}()
+
 // RedactedBytes represents data that has been through secret redaction.
 // Consumers that require pre-redacted input accept this type to enforce
 // the contract at compile time: unredacted data must never leave the
@@ -615,14 +626,15 @@ func isPlaceholderSecretValue(value string) bool {
 	if isBracketedPlaceholder(trimmed) {
 		return true
 	}
-	normalized := strings.ToLower(trimmed)
-	if strings.HasPrefix(normalized, "${") && strings.HasSuffix(normalized, "}") {
+	if strings.HasPrefix(trimmed, "${") && strings.HasSuffix(trimmed, "}") {
 		return true
 	}
-	if _, ok := placeholderSecretValues[normalized]; ok {
-		return true
+	if len(trimmed) <= placeholderMaxLength {
+		if _, ok := placeholderSecretValues[strings.ToLower(trimmed)]; ok {
+			return true
+		}
 	}
-	return isRepeatedCharPlaceholder(normalized)
+	return isRepeatedCharPlaceholder(trimmed)
 }
 
 // bracketedPlaceholderInteriorRE matches the inside of a "<…>" placeholder
@@ -643,7 +655,7 @@ func isBracketedPlaceholder(s string) bool {
 
 // isRepeatedCharPlaceholder reports whether s is a run of a single masking
 // character commonly used to redact values in docs and screenshots, e.g.
-// "***", "xxxx", "....", "----". The minimum length of 3 keeps single-char
+// "***", "xxxx", "XXXX", "....", "----". The minimum length of 3 keeps single-char
 // or 2-char values like `x` or `**` from being treated as masks.
 func isRepeatedCharPlaceholder(s string) bool {
 	if len(s) < 3 {
@@ -651,12 +663,12 @@ func isRepeatedCharPlaceholder(s string) bool {
 	}
 	first := s[0]
 	switch first {
-	case '*', 'x', '.', '-':
+	case '*', 'x', 'X', '.', '-':
 	default:
 		return false
 	}
 	for i := 1; i < len(s); i++ {
-		if s[i] != first {
+		if s[i] != first && (s[i]|0x20 != 'x' || first|0x20 != 'x') {
 			return false
 		}
 	}

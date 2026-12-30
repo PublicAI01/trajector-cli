@@ -197,6 +197,142 @@ func TestSecretNamedKeyOverRedactionGuards(t *testing.T) {
 	assertFieldRedactionCases(t, cases)
 }
 
+func TestSecretInsideTheValueOfAnotherKeyIsRedacted(t *testing.T) {
+	t.Parallel()
+	assertFieldRedactionCases(t, []stringRedactionCase{
+		{
+			name:  "one secret key after another",
+			input: "token: api_key: " + fakeAlnum20,
+			want:  "token: api_key: REDACTED",
+		},
+		{
+			name:  "one secret key after another with no spaces",
+			input: "token:api_key:" + fakeAlnum20,
+			want:  "token:api_key:REDACTED",
+		},
+		{
+			name:  "keyed value inside a quoted value",
+			input: "auth: 'token: " + fakeAlnum20 + "'",
+			want:  "auth: 'token: REDACTED'",
+		},
+		{
+			name:  "object inside a sentence",
+			input: `config {"auth": {"token": "` + fakeAlnum20 + `"}} loaded`,
+			want:  `config {"auth": {"token": "REDACTED"}} loaded`,
+		},
+		{
+			name:  "object inside a sentence with no spaces",
+			input: `config {"auth":{"token":"` + fakeAlnum20 + `"}} loaded`,
+			want:  `config {"auth":{"token":"REDACTED"}} loaded`,
+		},
+		{
+			name:  "Python dict inside a sentence",
+			input: "config {'auth': {'token': '" + fakeAlnum20 + "'}} loaded",
+			want:  "config {'auth': {'token': 'REDACTED'}} loaded",
+		},
+		{
+			name:  "default argument of an environment lookup",
+			input: `key = os.getenv("APP_SECRET", "` + fakeAlnum20 + `")`,
+			want:  `key = os.getenv("APP_SECRET", "REDACTED")`,
+		},
+		{
+			name:  "login password inside the value of another key",
+			input: "ssh " + fakeLoginHost + "\nauth: password: " + fakeRepeatPass,
+			want:  "ssh " + fakeLoginHost + "\nauth: password: REDACTED",
+		},
+		{
+			name:  "both the value and the pair after it",
+			input: "token: " + fakeAlnum20 + " auth: api_key: " + fakeAlnum16,
+			want:  "token: REDACTED auth: api_key: REDACTED",
+		},
+		{
+			name:  "a masked value is masked whole though it holds a key",
+			input: "secret:" + fakeAlnum20 + "=token=" + fakeAlnum16,
+			want:  "secret:REDACTED",
+		},
+	})
+}
+
+func TestDefaultValueOfAShellVariableIsRedacted(t *testing.T) {
+	t.Parallel()
+	cases := []stringRedactionCase{
+		{
+			name:  "in a quoted assignment",
+			input: `API_KEY="${API_KEY:-` + fakeAlnum20 + `}"`,
+			want:  `API_KEY="${API_KEY:-REDACTED}"`,
+		},
+		{
+			name:  "quoted inside the expansion",
+			input: `${API_KEY:-"` + fakeAlnum20 + `"}`,
+			want:  `${API_KEY:-"REDACTED"}`,
+		},
+		{
+			name:  "inside the default of another variable",
+			input: "${API_KEY:-${AUTH_TOKEN:-" + fakeAlnum20 + "}}",
+			want:  "${API_KEY:-${AUTH_TOKEN:-REDACTED}}",
+		},
+		{
+			name:  "login password",
+			input: "ssh " + fakeLoginHost + "\n${SSH_PASSWORD:-" + fakeRepeatPass + "}",
+			want:  "ssh " + fakeLoginHost + "\n${SSH_PASSWORD:-REDACTED}",
+		},
+	}
+	for _, operator := range []string{"-", "=", "+", "?"} {
+		cases = append(cases, stringRedactionCase{
+			name:  "after the operator " + operator,
+			input: "token: ${API_TOKEN:" + operator + fakeAlnum20 + "}",
+			want:  "token: ${API_TOKEN:" + operator + "REDACTED}",
+		})
+	}
+	for _, kept := range []string{"changeme", "not-configured", "", "$OTHER_KEY", "/run/secrets/api_key"} {
+		in := `API_KEY="${API_KEY:-` + kept + `}"`
+		cases = append(cases, stringRedactionCase{name: in + " is preserved", input: in, want: in})
+	}
+	assertFieldRedactionCases(t, cases)
+}
+
+func TestScanOfNestedKeysGrowsWithTheLengthOfTheText(t *testing.T) {
+	if testing.Short() {
+		t.Skip("scans values of up to 200 KB")
+	}
+	const count, growth = 1000, 8
+	shapes := []struct {
+		name string
+		text func(n int) string
+	}{
+		{"a separator that ends no secret", func(n int) string { return strings.Repeat("token:", n) }},
+		{"only bytes a secret may hold", func(n int) string { return strings.Repeat("token=", n) }},
+		{"one long run after short ones", func(n int) string {
+			return strings.Repeat("password=.", n) + strings.Repeat("abcdefghij", n)
+		}},
+		{"closing punctuation at the end", func(n int) string { return strings.Repeat("token=", n) + strings.Repeat(")", 6*n) }},
+		{"an assignment after each key", func(n int) string { return strings.Repeat("token=;secret:", n) + ",z=" }},
+		{"quoted values among unquoted ones", func(n int) string {
+			return strings.Repeat("token=token='x'", n) + strings.Repeat("abcdefghij", n)
+		}},
+		{"quotes that never close", func(n int) string { return strings.Repeat(`token:'token:"`, n) }},
+		{"passwords beside a host", func(n int) string { return "ssh " + fakeLoginHost + "\n" + strings.Repeat("password=", n) + "://" }},
+	}
+	fastest := func(text string) time.Duration {
+		best := time.Duration(1<<63 - 1)
+		for range 3 {
+			began := time.Now()
+			redactedField(t, text)
+			best = min(best, time.Since(began))
+		}
+		return best
+	}
+	for _, shape := range shapes {
+		t.Run(shape.name, func(t *testing.T) {
+			short, long := fastest(shape.text(count)), fastest(shape.text(growth*count))
+			t.Logf("%s, then %s for %d times the text", short, long, growth)
+			if long > 3*growth*short {
+				t.Errorf("%d times the text took %s against %s", growth, long, short)
+			}
+		})
+	}
+}
+
 func TestLoginPasswordIsRedacted(t *testing.T) {
 	t.Parallel()
 	var cases []stringRedactionCase

@@ -2,6 +2,7 @@ package redact
 
 import (
 	"cmp"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,7 +43,7 @@ type secretKeyClass struct {
 }
 
 // secretKeyClasses is the list of keys that name a secret. A value under
-// one of them is masked when it has the shape of a secret (isOpaqueValue);
+// one of them is masked when it has the shape of a secret (isOpaque);
 // a value that reads as a word, a reference or a placeholder is left.
 //
 // Plurals are not here: max_tokens counts tokens and holds none. Nor is
@@ -244,48 +245,132 @@ func compactKey(normalized string) string {
 
 // holdsSecret reports whether a value under a key of this class has the
 // shape of a secret.
-func (c *secretKeyClass) holdsSecret(value string) bool {
-	return isOpaqueValue(value, c.password, cmp.Or(c.minEntropy, opaqueMinEntropy))
+func (c *secretKeyClass) holdsSecret(v *valueShape) bool {
+	return v.isOpaque(c.password, cmp.Or(c.minEntropy, opaqueMinEntropy))
 }
 
-// isOpaqueValue reports whether a value has the shape of a secret. See
-// the constants above for the rule; lettersAlone is set for a password.
-func isOpaqueValue(value string, lettersAlone bool, minEntropy float64) bool {
-	if len(value) < opaqueMinLength {
-		return false
+// valueShape holds what the verdicts ask about the value s[start:end].
+// It is read from the end back, so moving start back costs only the
+// bytes passed over: the values of nested keys that share one end, as in
+// token=token=token=…, are judged in one pass over the text.
+type valueShape struct {
+	s          string
+	start, end int
+	// unreadable is set at the first byte that no secret value holds.
+	// Nothing before it is read, for no verdict can hold any more.
+	unreadable bool
+	// loginOnly is set by a byte only a login password may hold.
+	loginOnly    bool
+	masked       bool
+	hasScheme    bool
+	counts       [128]int
+	run, longest valueRun
+	wordCased    struct {
+		of  valueRun
+		yes bool
 	}
-	for i := range len(value) {
-		if strings.IndexByte(opaqueValueBytes, value[i]) < 0 {
-			return false
+}
+
+// valueRun is a run of bytes that holds none of `_`, `-`, `.` and `/`.
+type valueRun struct {
+	start, end      int
+	letters, others bool
+}
+
+func emptyShape(s string, end int) valueShape {
+	return valueShape{s: s, start: end, end: end, run: valueRun{start: end, end: end}}
+}
+
+func shapeOf(value string) *valueShape {
+	v := emptyShape(value, len(value))
+	v.readBackTo(0)
+	return &v
+}
+
+func (v *valueShape) value() string { return v.s[v.start:v.end] }
+
+func (v *valueShape) readBackTo(start int) {
+	for i := v.start - 1; i >= start && !v.unreadable; i-- {
+		c := v.s[i]
+		if c <= ' ' || c > '~' || strings.IndexByte(loginCodeBytes, c) >= 0 {
+			v.unreadable = true
+			break
 		}
-	}
-	if isPlaceholderSecretValue(value) || isShownMaskedOrCutShort(value) || isReferenceValue(value) {
-		return false
-	}
-	core := longestUnseparatedRun(value)
-	if len(core) < opaqueMinLength {
-		return false
-	}
-	var letters, others bool
-	for i := range len(core) {
-		c := core[i]
+		v.counts[c]++
+		rest := v.s[i:v.end]
+		v.masked = v.masked || isShownMaskedOrCutShort(rest)
+		v.hasScheme = v.hasScheme || strings.HasPrefix(rest, "://")
 		switch {
+		case c == '_' || c == '-' || c == '.' || c == '/':
+			v.run = valueRun{start: i, end: i}
+			continue
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
-			letters = true
+			v.run.letters = true
 		default:
-			others = true
+			v.run.others = true
+			v.loginOnly = v.loginOnly || strings.IndexByte(opaqueValueBytes, c) < 0
+		}
+		v.run.start = i
+		if v.run.end-v.run.start >= v.longest.end-v.longest.start {
+			v.longest = v.run
 		}
 	}
-	if !letters || !others && (!lettersAlone || wordCasedPattern.MatchString(core)) {
-		return false
-	}
-	return shannonEntropy(value) >= minEntropy
+	v.start = start
 }
 
-// isReferenceValue reports whether a value names where a secret is kept
-// instead of being one: a path, a URL, a variable, a scoped package name
-// or a member access. A value that is public by design counts too.
-func isReferenceValue(value string) bool {
+// isOpaque reports whether the value has the shape of a secret. See the
+// constants above for the rule; lettersAlone is set for a password.
+func (v *valueShape) isOpaque(lettersAlone bool, minEntropy float64) bool {
+	if v.unreadable || v.loginOnly || v.end-v.start < opaqueMinLength || v.namesNoSecret() {
+		return false
+	}
+	core := v.longest
+	if core.end-core.start < opaqueMinLength || !core.letters {
+		return false
+	}
+	if !core.others && (!lettersAlone || v.longestIsWordCased()) {
+		return false
+	}
+	return v.entropy() >= minEntropy
+}
+
+// isLoginSecret reports whether the value, found next to a login target,
+// is a password. See loginMinLength for the rule.
+func (v *valueShape) isLoginSecret() bool {
+	return !v.unreadable && v.end-v.start >= loginMinLength && !v.namesNoSecret()
+}
+
+func (v *valueShape) namesNoSecret() bool {
+	return v.masked || v.hasScheme || isPlaceholderSecretValue(v.value()) || startsAsReference(v.value())
+}
+
+func (v *valueShape) longestIsWordCased() bool {
+	if v.wordCased.of != v.longest {
+		v.wordCased.of = v.longest
+		v.wordCased.yes = wordCasedPattern.MatchString(v.s[v.longest.start:v.longest.end])
+	}
+	return v.wordCased.yes
+}
+
+// entropy returns the Shannon entropy of the value in bits per byte.
+func (v *valueShape) entropy() float64 {
+	length := float64(v.end - v.start)
+	var entropy float64
+	for _, count := range v.counts {
+		if count == 0 {
+			continue
+		}
+		p := float64(count) / length
+		entropy -= p * math.Log2(p)
+	}
+	return entropy
+}
+
+// startsAsReference reports whether a value reads as the name of where a
+// secret is kept instead of being one: a path, a variable, a scoped
+// package name or a member access. A value that is public by design
+// counts too.
+func startsAsReference(value string) bool {
 	switch value[0] {
 	case '/', '.', '$', '%', '{', '<', '(', '[', '~', '@':
 		return true
@@ -295,37 +380,7 @@ func isReferenceValue(value string) bool {
 			return true
 		}
 	}
-	return strings.Contains(value, "://") || strings.HasPrefix(value, replacementToken("")) ||
-		dottedReferencePattern.MatchString(value)
-}
-
-// longestUnseparatedRun returns the longest run of value that holds no
-// `_`, `-`, `.` or `/`.
-func longestUnseparatedRun(value string) string {
-	best, start := "", 0
-	for i := 0; i <= len(value); i++ {
-		if i == len(value) || strings.IndexByte("_-./", value[i]) >= 0 {
-			if i-start > len(best) {
-				best = value[start:i]
-			}
-			start = i + 1
-		}
-	}
-	return best
-}
-
-// isLoginSecretValue reports whether a value next to a login target is
-// a password. See loginMinLength for the rule.
-func isLoginSecretValue(value string) bool {
-	if len(value) < loginMinLength || strings.ContainsAny(value, loginCodeBytes) {
-		return false
-	}
-	for i := range len(value) {
-		if value[i] <= ' ' || value[i] > '~' {
-			return false
-		}
-	}
-	return !isPlaceholderSecretValue(value) && !isShownMaskedOrCutShort(value) && !isReferenceValue(value)
+	return strings.HasPrefix(value, replacementToken("")) || dottedReferencePattern.MatchString(value)
 }
 
 // placeholderSecretMarks are the substrings of a key shown masked or cut
@@ -336,15 +391,14 @@ func isLoginSecretValue(value string) bool {
 // it.
 var placeholderSecretMarks = []string{"***", "..."}
 
-// isShownMaskedOrCutShort reports whether a value holds one of
+// isShownMaskedOrCutShort reports whether text starts with one of
 // placeholderSecretMarks. Only the verdicts that read a value by its
-// shape (isOpaqueValue, isLoginSecretValue) ask it. A value under a
-// database password key or in a connection string is masked unless it
-// is a placeholder, and a value cut short there can still hold most of
-// the password.
-func isShownMaskedOrCutShort(value string) bool {
+// shape (valueShape) ask it. A value under a database password key or in
+// a connection string is masked unless it is a placeholder, and a value
+// cut short there can still hold most of the password.
+func isShownMaskedOrCutShort(text string) bool {
 	return slices.ContainsFunc(placeholderSecretMarks, func(mark string) bool {
-		return strings.Contains(value, mark)
+		return strings.HasPrefix(text, mark)
 	})
 }
 
@@ -354,7 +408,7 @@ func isShownMaskedOrCutShort(value string) bool {
 // questions of a key and value it found in text.
 func namesOpaqueSecret(key, value string) bool {
 	class := secretKeyClassOf(key)
-	return class != nil && class.holdsSecret(value)
+	return class != nil && class.holdsSecret(shapeOf(value))
 }
 
 // trimValueClosers drops the punctuation an unquoted value picks up from
@@ -364,14 +418,19 @@ func trimValueClosers(value string) string {
 }
 
 // keyedValue is one key, separator and value findKeyedValues found.
-// The value spans valueStart to valueEnd; rawEnd is where it ran before
-// boundedValueEnd cut off the assignments that follow it.
+// The value ends at valueEnd; rawEnd is where it ran before
+// boundedValueEnd cut off the assignments that follow it. A verdict
+// reads secretStart to secretEnd, which leaves out the quotes and the
+// punctuation around the value, and a mask covers the same bytes.
+// quoted is set when the value starts with a quote.
 type keyedValue struct {
-	class                *secretKeyClass
-	keyStart             int
-	keyQuoted            bool
-	valueStart, valueEnd int
-	rawEnd               int
+	class                  *secretKeyClass
+	keyStart               int
+	keyQuoted              bool
+	separator              int
+	quoted                 bool
+	valueEnd, rawEnd       int
+	secretStart, secretEnd int
 }
 
 // findKeyedValues finds each key of secretKeyClasses followed by a
@@ -384,15 +443,19 @@ type keyedValue struct {
 // setenv("API_KEY", "…"); a comma in a JSON array separates elements,
 // which have no key. After spaces, the value is a quoted string that
 // closes on the same line, or else a run of printable ASCII up to the
-// next assignment (boundedValueEnd). The scan goes on from where the
-// value ends, so in api_key=…&client_secret=… both keys are read.
+// next assignment (boundedValueEnd). In a shell expansion such as
+// ${API_KEY:-…} the operator after the colon is not part of the value.
+//
+// The value of one key can hold another key and its value, as in
+// token: api_key: …; both are found.
 //
 // It is a scan rather than a regexp because it runs over every string
-// value twice: looking back from each separator is linear, where a
-// pattern that must find where a key starts is not.
+// value: looking back from each separator is linear, where a pattern
+// that must find where a key starts is not.
 func findKeyedValues(s string) []keyedValue {
 	var found []keyedValue
-	for i := 0; i < len(s); i++ {
+	unquoted := unquotedReader{s: s}
+	for i := range len(s) {
 		sepLen := 0
 		switch {
 		case s[i] == '=' || s[i] == ':' || s[i] == ',':
@@ -410,19 +473,55 @@ func findKeyedValues(s string) []keyedValue {
 		for start < len(s) && (s[start] == ' ' || s[start] == '\t') {
 			start++
 		}
-		rawEnd := valueEnd(s, start)
-		if rawEnd == start {
+		expansion := s[i] == ':' && strings.HasSuffix(s[:m.keyStart], "${")
+		if expansion && start < len(s) && strings.IndexByte("-=+?", s[start]) >= 0 {
+			start++
+		}
+		if start == len(s) || s[start] <= ' ' || s[start] > '~' {
 			continue
 		}
-		end := rawEnd
-		if s[start] != '"' && s[start] != '\'' {
-			end = boundedValueEnd(s, start, rawEnd)
+		m.separator = i
+		m.quoted = s[start] == '"' || s[start] == '\''
+		if m.quoted {
+			m.rawEnd = quotedValueEnd(s, start)
+			m.valueEnd = m.rawEnd
+			m.secretStart, m.secretEnd = unquotedValue(s, start, m.valueEnd)
+		} else {
+			unquoted.readFrom(start)
+			m.rawEnd, m.valueEnd = unquoted.rawEnd, unquoted.end
+			m.secretStart = start
+			if s[start] == '`' {
+				m.secretStart++
+			}
+			m.secretEnd = unquoted.trimmedEnd
 		}
-		m.valueStart, m.valueEnd, m.rawEnd = start, end, rawEnd
 		found = append(found, m)
-		i = m.valueEnd - 1
 	}
 	return found
+}
+
+// unquotedReader finds where unquoted values end. The values of nested
+// keys end together, so an end once found holds for every later start
+// before it: each byte is searched once however many values it is in.
+type unquotedReader struct {
+	s string
+	// rawEnd is the end of the run of printable ASCII, end where the next
+	// assignment in it cuts the value off, and trimmedEnd is end without
+	// the closers before it.
+	rawEnd, end, trimmedEnd int
+}
+
+// readFrom sets the ends for the value that starts at start, which must
+// not lie before the start of an earlier call.
+func (r *unquotedReader) readFrom(start int) {
+	newRun := start >= r.rawEnd
+	if newRun {
+		r.rawEnd = printableEnd(r.s, start)
+	}
+	if newRun || start > r.end {
+		r.end = boundedValueEnd(r.s, start, r.rawEnd)
+		r.trimmedEnd = start + len(trimValueClosers(r.s[start:r.end]))
+	}
 }
 
 // keyBefore reads back from the separator at sep to the key before it
@@ -481,17 +580,20 @@ func endsInAnchorWord(key string) bool {
 	return false
 }
 
-// valueEnd returns where the value that starts at start ends: after
-// the closing quote of a string that closes on the same line, or else
-// after the run of printable ASCII.
-func valueEnd(s string, start int) int {
-	if start < len(s) && (s[start] == '"' || s[start] == '\'') {
-		for k := start + 1; k < len(s) && s[k] != '\n'; k++ {
-			if s[k] == s[start] {
-				return k + 1
-			}
+// quotedValueEnd returns where the value whose opening quote is at start
+// ends: after the closing quote on the same line, or else after the run
+// of printable ASCII.
+func quotedValueEnd(s string, start int) int {
+	for k := start + 1; k < len(s) && s[k] != '\n'; k++ {
+		if s[k] == s[start] {
+			return k + 1
 		}
 	}
+	return printableEnd(s, start)
+}
+
+// printableEnd returns the end of the run of printable ASCII at start.
+func printableEnd(s string, start int) int {
 	end := start
 	for end < len(s) && s[end] > ' ' && s[end] <= '~' {
 		end++
@@ -529,32 +631,54 @@ func unquotedValue(s string, start, end int) (int, int) {
 }
 
 // detectKeyedCredentials returns the regions of the keyed credentials
-// and login passwords in s.
+// and login passwords in s. A value that is masked hides the keys inside
+// it; the keys inside any other value are judged on their own.
 func detectKeyedCredentials(s string) []taggedRegion {
-	var regions []taggedRegion
+	values := findKeyedValues(s)
+	if len(values) == 0 {
+		return nil
+	}
+	secret := make([]bool, len(values))
 	var hosts *hostLines
-	for _, m := range findKeyedValues(s) {
-		keyStart := m.keyStart
-		class := m.class
-		keyQuoted := m.keyQuoted
-		start, end := unquotedValue(s, m.valueStart, m.valueEnd)
-		if class.holdsSecret(s[start:end]) {
-			regions = append(regions, taggedRegion{region: region{start, end}})
+	// Nested unquoted values share an end, and their shape is read back
+	// from it, so the last value comes first. A quoted value among them
+	// has a shape of its own: it must not make the shared one start over.
+	var shared, own valueShape
+	for i, m := range slices.Backward(values) {
+		if m.secretStart >= m.secretEnd {
+			continue
+		}
+		shape := &shared
+		if m.quoted {
+			shape = &own
+		}
+		if m.quoted || shape.end != m.secretEnd {
+			*shape = emptyShape(s, m.secretEnd)
+		}
+		shape.readBackTo(m.secretStart)
+		if m.class.holdsSecret(shape) {
+			secret[i] = true
 			continue
 		}
 		// A quoted key is a JSON spelling, and the document walk owns the
 		// context of JSON: it reads host and user keys, not nearby text.
 		// A value that ends in `,` or `;` is an entry of a code literal.
-		raw := s[m.valueStart:m.rawEnd]
-		if !class.password || keyQuoted || strings.HasSuffix(raw, ",") || strings.HasSuffix(raw, ";") ||
-			!isLoginSecretValue(s[start:end]) {
+		last := s[m.rawEnd-1]
+		if !m.class.password || m.keyQuoted || last == ',' || last == ';' || !shape.isLoginSecret() {
 			continue
 		}
 		if hosts == nil {
 			hosts = findHostLines(s)
 		}
-		if hosts.near(keyStart) {
-			regions = append(regions, taggedRegion{region: region{start, end}})
+		secret[i] = hosts.near(m.keyStart)
+	}
+
+	var regions []taggedRegion
+	from := 0
+	for i, m := range values {
+		if secret[i] && m.separator >= from {
+			regions = append(regions, taggedRegion{region: region{m.secretStart, m.secretEnd}})
+			from = m.valueEnd
 		}
 	}
 	return regions
@@ -564,20 +688,20 @@ func detectKeyedCredentials(s string) []taggedRegion {
 // login target or handed to sshpass.
 func detectLoginPasswords(s string) []taggedRegion {
 	var regions []taggedRegion
-	add := func(pattern *regexp.Regexp, accept func(string) bool) {
+	add := func(pattern *regexp.Regexp, accept func(*valueShape) bool) {
 		for _, loc := range pattern.FindAllStringSubmatchIndex(s, -1) {
 			start, end := unquotedValue(s, loc[2], loc[3])
-			if accept(s[start:end]) {
+			if accept(shapeOf(s[start:end])) {
 				regions = append(regions, taggedRegion{region: region{start, end}})
 			}
 		}
 	}
 	if strings.IndexByte(s, '@') >= 0 {
-		add(inlineLoginPattern, isLoginSecretValue)
-		add(trailingLoginPattern, func(v string) bool { return isOpaqueValue(v, true, opaqueMinEntropy) })
+		add(inlineLoginPattern, (*valueShape).isLoginSecret)
+		add(trailingLoginPattern, func(v *valueShape) bool { return v.isOpaque(true, opaqueMinEntropy) })
 	}
 	if strings.Contains(s, "sshpass") {
-		add(sshpassPattern, isLoginSecretValue)
+		add(sshpassPattern, (*valueShape).isLoginSecret)
 	}
 	return regions
 }
