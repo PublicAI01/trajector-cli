@@ -4,7 +4,7 @@ This page describes everything trajector does with data on your machine and
 what leaves it. The client is fully open source; every statement here can be
 checked against the code in this repository.
 
-It describes version 2026-11-18 of the data agreement — the version
+It describes version 2026-12-31 of the data agreement — the version
 `trajector enable` shows you in full and records when you accept it. The
 agreement and this page state the same terms and change together; the
 version is the day the build carrying those terms was released.
@@ -132,26 +132,31 @@ on your machine, in a place nothing uploads from, and reading goes on from
 the next record; `trajector status` and `trajector doctor` say how many are
 held, a later build that reads them cleanly uploads them the next time you
 run `trajector doctor`, and `trajector forget <session-id>` deletes them.
-**Unredacted text never leaves your machine.** Known limitations: masking
-applies to values only — a secret placed in a JSON key position is not
-masked, because keys are structure and the pass never rewrites them. A
-password that looks like a plain word, such as `password: hunter2hunter`,
-can be left as written when no login target such as `user@host` is within
-three lines of it, because nothing tells it apart from ordinary text. A
-password that contains `***` or `...` can be left as written too, because
-a value shown masked or cut short looks the same.
+
+**Redaction is best-effort.** We mask secrets and personal data on your
+machine before upload, and again on our servers before delivery to buyers.
+Both passes can miss some, and what they miss may be in the data we sell.
+Do not enable trajector in projects with secrets you cannot expose.
+
+Known limitations: masking applies to values only — a secret placed in a
+JSON key position is not masked, because keys are structure and the pass
+never rewrites them. A password that looks like a plain word, such as
+`password: hunter2hunter`, can be left as written when no login target such
+as `user@host` is within three lines of it, because nothing tells it apart
+from ordinary text. A password that contains `***` or `...` can be left as
+written too, because a value shown masked or cut short looks the same.
 
 **Nothing is masked for being random alone.** A secret is masked when its
-format is one trajector knows, or when it is random and the name of a
-secret stands just before it: `api_key`, `password`, an `Authorization` or
-`Cookie` header, a flag such as `--token`. Where that is not clear, the text
-is uploaded as written, because hashes, identifiers and code look much the
-same and masking them would destroy the record. So some secrets can be left
-as written even with a name beside them: one that is short, one of letters
-alone, one in hexadecimal, one with punctuation inside. So can a key pasted
-on a line of its own, one named only further away in a sentence, and the
-signature of a signed address. Email addresses at the
-domains reserved for examples and tests, such as `example.com` and
+format is one trajector knows, or when it is random and the name of a secret
+stands just before it: `api_key`, `password`, an `Authorization` or `Cookie`
+header, a flag such as `--token`. Where that is not clear, the text is
+uploaded as written, because hashes, identifiers and code look much the same
+and masking them would destroy the record. So some secrets can be left as
+written even with a name beside them: one that is short, one of letters
+alone, one in hexadecimal, one with punctuation inside, one longer than 512
+characters. So can a key pasted on a line of its own, one named only further
+away in a sentence, and the signature of a signed address. Email addresses
+at the domains reserved for examples and tests, such as `example.com` and
 `localhost`, are not masked either.
 
 **Images and documents.** Claude Code sends an image or a PDF document to

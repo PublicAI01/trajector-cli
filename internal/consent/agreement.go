@@ -4,7 +4,7 @@ package consent
 // the text to a user who accepted any other version. Bumping it alone
 // stops nothing: MinimumAgreementVersion says which acceptances
 // recording goes on under.
-const AgreementVersion = "2026-11-18"
+const AgreementVersion = "2026-12-31"
 
 // MinimumAgreementVersion is the oldest agreement version whose
 // acceptance still covers what this build records without asking again.
@@ -71,7 +71,7 @@ machine.
    source with changes not committed. They hold no content and no
    path. There is no other reporting channel: no upload, no counters.
 
-2. What never leaves your machine. Credential headers (Authorization,
+2. What is masked before upload. Credential headers (Authorization,
    x-api-key) are never written to disk. Before upload, every record
    is masked locally for secrets such as API keys, tokens, passwords,
    and personal data. The branch name read from git passes the same
@@ -91,8 +91,13 @@ machine.
    digest, its type, its size and, for a PNG, JPEG or GIF image, its
    width and height. Images that older versions of Claude Code keep
    from a notebook's cell outputs are uploaded whatever this setting
-   says. Apart from images and documents, unredacted data does not
-   leave your machine.
+   says.
+
+   Masking is best-effort. It can miss a secret or personal data, and
+   what it misses is uploaded and may be in the data that is sold. Do
+   not enable trajector in projects with secrets you cannot expose.
+   PRIVACY.md in the trajector repository lists the known limits:
+   https://github.com/PublicAI01/trajector-cli/blob/main/PRIVACY.md
 
 3. What the data is used for. Uploaded records are combined into
    datasets that are sold or licensed to third parties. You receive

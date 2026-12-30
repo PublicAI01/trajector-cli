@@ -522,6 +522,28 @@ func TestFinishUpgradeUnderAnAgreementThisDeviceHasNotAcceptedSaysTheAgreementCh
 	}
 }
 
+func TestFinishUpgradeUnderAnEarlierAgreementThatStillCoversRecordingSaysWhatTheNewOneSays(t *testing.T) {
+	e := newEnv(t)
+	e.sandbox.AcceptAgreement(proxytest.MinimumAgreementVersion, "2026-11-20T00:00:00Z")
+
+	if err := e.machine().FinishUpgrade(t.Context()); err != nil {
+		t.Fatalf("FinishUpgrade: %v", err)
+	}
+
+	got := e.notices()
+	if len(got) != 2 || got[0] != upgradedTestv {
+		t.Fatalf("notices = %q, want the upgrade and one line on the agreement", got)
+	}
+	for _, want := range []string{"redaction is best-effort", "Recording goes on", "trajector enable", "PRIVACY.md"} {
+		if !strings.Contains(got[1], want) {
+			t.Errorf("notice = %q, want it to say %q", got[1], want)
+		}
+	}
+	if strings.Contains(got[1], proxytest.PauseConsentReconfirm.Why()) {
+		t.Errorf("notice = %q, want no reconfirmation asked for", got[1])
+	}
+}
+
 func TestFinishUpgradeUnderTheCurrentAgreementOrNoneSaysNothingOfIt(t *testing.T) {
 	for name, accepted := range map[string]string{"current": proxytest.AgreementVersion, "none": ""} {
 		t.Run(name, func(t *testing.T) {

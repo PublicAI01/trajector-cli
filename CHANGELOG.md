@@ -24,6 +24,12 @@ All notable changes to trajector are documented here. The format follows
   their format.
 - The user and password of a `Basic` header and the password after the
   `-p` of a MySQL client are masked.
+- PRIVACY.md and the README no longer say that unredacted text never leaves
+  your machine. Redaction is best-effort: do not enable trajector in
+  projects with secrets you cannot expose.
+- The data agreement says the same, and its version moves to 2026-12-31.
+  Recording goes on for a device that accepted the version of 2026-11-18:
+  the upgrade tells it what changed, and `enable` shows the new text.
 - An email address at a domain reserved for examples and tests, such as
   `dev@example.com` or `root@localhost`, is no longer masked, and
   neither is an image file name such as `Icon@2x.png`.

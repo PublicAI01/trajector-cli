@@ -48,9 +48,13 @@ Design commitments:
   whether the exchange is being recorded.
 - Only projects you explicitly enable are captured; everything else connects
   straight to the upstream.
-- Credential headers are never written to disk; unredacted text never leaves
-  your machine. Redaction cannot see what an image or a PDF shows, so images
-  and documents are uploaded unless you turn their upload off (see
+- Credential headers are never written to disk.
+- **Redaction is best-effort.** We mask secrets and personal data on your
+  machine before upload, and again on our servers before delivery to buyers.
+  Both passes can miss some, and what they miss may be in the data we sell.
+  Do not enable trajector in projects with secrets you cannot expose.
+- Redaction cannot see what an image or a PDF shows, so images and documents
+  are uploaded unless you turn their upload off (see
   [PRIVACY.md](PRIVACY.md)).
 - Consent is revocable at any time (`disable`, `logout`, `uninstall`).
 - The client is fully open source, so everything it does on your machine can

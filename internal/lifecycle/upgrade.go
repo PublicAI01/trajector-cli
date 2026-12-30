@@ -169,6 +169,14 @@ func upgradedNotice(version string) string {
 	return "trajector upgraded itself to " + version + " in the background."
 }
 
+// agreementRevised is for a device that goes on recording under an
+// earlier agreement.
+const agreementRevised = "trajector: the data agreement now says that redaction is best-effort: " +
+	"it can miss a secret, and what it misses is uploaded. Recording goes on under the version you accepted. " +
+	"Do not record projects with secrets you cannot expose; trajector disable stops one. " +
+	"trajector enable shows the new text, and PRIVACY.md lists what redaction can miss: " +
+	"https://github.com/PublicAI01/trajector-cli/blob/main/PRIVACY.md"
+
 // verifyAddr is where a newly installed build starts the proxy it
 // checks itself with: loopback, on a port the system picks. The port
 // every session reaches belongs to the proxy already serving there,
@@ -391,6 +399,8 @@ func (m *Machine) FinishUpgrade(ctx context.Context) error {
 	}
 	if accepted, _, err := m.consent.AcceptedVersion(); err == nil && consent.Outdated(accepted) {
 		lines = append(lines, "trajector: "+routing.PauseConsentReconfirm.Explain())
+	} else if err == nil && accepted != "" && accepted != consent.AgreementVersion {
+		lines = append(lines, agreementRevised)
 	}
 	if paused, err := m.routes.PausedReason(); err == nil {
 		if next := paused.ExplainAfterUpgrade(); next != "" {

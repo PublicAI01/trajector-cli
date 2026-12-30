@@ -14,17 +14,17 @@ import (
 )
 
 // agreementVersionFloor is the version the terms before these carried.
-// A version that does not pass it leaves every earlier acceptance
-// current, so nobody is asked to reconfirm and the pause never fires.
-const agreementVersionFloor = "2026-10-14"
+// A version that does not pass it is one some devices have accepted
+// already, so enable would never show them this text.
+const agreementVersionFloor = "2026-11-18"
 
 // The version, the agreement text, and PRIVACY.md state the same terms.
 // The three hashes below pin them to each other: changing any one of the
 // three without the other two fails the test.
 const (
-	pinnedAgreementVersionSHA256 = "43db3cb95c2941e29ec982f2ece5013251a48de9e99763392a364919f1f2145e"
-	pinnedAgreementTextSHA256    = "24e1ffaa78b7f7b7d876bec8ccf9a19a3600a35ba96259a6b129a440e422afa3"
-	pinnedPrivacyMarkdownSHA256  = "bc752547a9405169d482b53f0a71a871ed1d177efd40a853c398e3a65a5061d9"
+	pinnedAgreementVersionSHA256 = "db22407c8b91f445505381b7614efd86b0c76ba31ef9674723193be7c9d4a991"
+	pinnedAgreementTextSHA256    = "e54a37105f836e679ca7594e2989e0109db01ccb651baa885b18ff685b42512f"
+	pinnedPrivacyMarkdownSHA256  = "3225d44c9a36b5c449631d312c66d645efa27aed0b05299120e32aa51b1f071d"
 )
 
 const privacyMarkdownPath = "../../PRIVACY.md"
@@ -48,7 +48,7 @@ func TestAgreementVersion_IsAReleaseDaySaidInAllThreePlaces(t *testing.T) {
 		t.Fatalf("agreementVersionFloor %q is not an ISO date: %v", agreementVersionFloor, err)
 	}
 	if !version.After(floor) {
-		t.Errorf("AgreementVersion %q does not pass %q: an acceptance of the earlier terms would stay current",
+		t.Errorf("AgreementVersion %q does not pass %q: enable would not show this text to a device that accepted the earlier terms",
 			consent.AgreementVersion, agreementVersionFloor)
 	}
 	if !strings.Contains(consent.AgreementText, consent.AgreementVersion) {
@@ -208,6 +208,7 @@ func TestAgreementText_KeepsTheWordingsThatMustNotWeaken(t *testing.T) {
 		"for a PNG, JPEG or GIF image, its\n   width and height",
 		"Images that older versions of Claude Code keep\n   from a notebook's cell outputs are uploaded whatever this setting\n   says",
 		"The branch name read from git passes the same\n   masking",
+		"Masking is best-effort. It can miss a secret or personal data, and\n   what it misses is uploaded and may be in the data that is sold",
 		"The request\n   carries the trajector version and nothing else",
 		"To stop these\n   checks, set auto_upgrade to false in config.json",
 	} {
@@ -223,6 +224,9 @@ func TestAgreementText_KeepsTheWordingsThatMustNotWeaken(t *testing.T) {
 	}
 	if strings.Contains(text, "as it is") {
 		t.Error("agreement text says an image or a document is uploaded as it is; the copy a Read result keeps is still masked as text")
+	}
+	if strings.Contains(text, "leave your machine") || strings.Contains(text, "leaves your machine") {
+		t.Error("agreement text promises that something never leaves the machine; masking is best-effort and cannot keep that")
 	}
 	if strings.Contains(text, "we do not read") {
 		t.Error("agreement text weakens 'never constructed' into a promise not to read")

@@ -81,3 +81,51 @@ func TestStatusAndDoctorReportAChangedAgreementBeforeAnySessionHookRuns(t *testi
 		t.Errorf("doctor device section with the pause stored:\n%s\nwant the one before the hook:\n%s", got, want)
 	}
 }
+
+func TestAnEarlierAgreementAtTheMinimumKeepsRecordingUntilEnableShowsTheNewText(t *testing.T) {
+	proxytest.RequireSessionSources(t)
+	e := clitest.New(t)
+	e.Paired()
+	e.StartProxy()
+	if got := e.InProjectInput("yes\n", "enable", "--no-earlier"); got.Exit != 0 {
+		t.Fatalf("enable = exit %d\nstdout: %s\nstderr: %s", got.Exit, got.Stdout, got.Stderr)
+	}
+	g, _ := e.Sandbox().ActiveGrant(e.ProjectRoot())
+	recording := func(when string) {
+		t.Helper()
+		hook := e.InProject("hook", "ensure-proxy")
+		if known, records := e.Sandbox().Recording(g.Token); !known || !records {
+			t.Errorf("%s: known = %t, recording = %t, want both", when, known, records)
+		}
+		status := e.InProject("status")
+		doctor := e.InProject("doctor")
+		if !strings.HasPrefix(status.Stdout, "Recording: on") {
+			t.Errorf("%s: status:\n%s", when, status.Stdout)
+		}
+		for surface, out := range map[string]string{"hook": hook.Stdout + hook.Stderr, "status": status.Stdout, "doctor": doctor.Stdout} {
+			if strings.Contains(out, "agreement") {
+				t.Errorf("%s: %s names the agreement:\n%s", when, surface, out)
+			}
+		}
+	}
+	e.Sandbox().AcceptAgreement(proxytest.MinimumAgreementVersion, "2026-11-20T00:00:00Z")
+	recording("after the upgrade")
+
+	if got := e.InProjectInput("no\n", "enable", "--no-earlier"); got.Exit == 0 || !strings.Contains(got.Stdout, proxytest.AgreementText) {
+		t.Errorf("enable = exit %d, want the new text shown and declined:\n%s", got.Exit, got.Stdout)
+	}
+	if version, _ := e.Sandbox().AcceptedAgreement(); version != proxytest.MinimumAgreementVersion {
+		t.Errorf("accepted version = %q after declining, want the earlier one", version)
+	}
+	recording("after declining the new text")
+
+	if got := e.InProjectInput("yes\n", "enable", "--no-earlier"); got.Exit != 0 {
+		t.Fatalf("enable = exit %d\nstderr: %s", got.Exit, got.Stderr)
+	}
+	if version, _ := e.Sandbox().AcceptedAgreement(); version != proxytest.AgreementVersion {
+		t.Errorf("accepted version = %q, want the current one", version)
+	}
+	if got := e.InProject("enable", "--no-earlier"); strings.Contains(got.Stdout, proxytest.AgreementText) {
+		t.Error("enable shows the current text to a device that accepted it")
+	}
+}
