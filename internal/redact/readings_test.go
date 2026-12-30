@@ -27,6 +27,7 @@ func TestRedactReadings_OneScanGivesTheReadingsOfTwoSeparateScans(t *testing.T) 
 			}
 			c.addContent(string(data))
 		}
+		c.addContent(`{"content":"write to ` + fakeAddress + ` about ` + recognizedSecret + `"}`)
 		c.addContent(string(generateBenchmarkJSONL(t, 1000)))
 		c.addContent(string(generateBenchmarkRawText(1000)))
 		c.addContent(string(generateBenchmarkEmbeddedJSONL(t, 1000)))
@@ -114,25 +115,25 @@ func (c *readingsCorpus) check(t *testing.T) {
 	t.Helper()
 	var masked, split int
 	for s := range c.texts {
-		gotRedacted, gotDeterministic := redact.ReadingsOfOneScan(s)
-		wantRedacted, wantDeterministic := redact.ReadingsOfTwoScans(s)
+		gotRedacted, gotSecretsOnly := redact.ReadingsOfOneScan(s)
+		wantRedacted, wantSecretsOnly := redact.ReadingsOfTwoScans(s)
 		if gotRedacted != wantRedacted {
 			t.Errorf("redacted reading differs:\n got %.200q\nwant %.200q", gotRedacted, wantRedacted)
 		}
-		if gotDeterministic != wantDeterministic {
-			t.Errorf("deterministic reading differs:\n got %.200q\nwant %.200q", gotDeterministic, wantDeterministic)
+		if gotSecretsOnly != wantSecretsOnly {
+			t.Errorf("secrets-only reading differs:\n got %.200q\nwant %.200q", gotSecretsOnly, wantSecretsOnly)
 		}
-		if gotDeterministic != s {
+		if gotSecretsOnly != s {
 			masked++
 		}
-		if gotRedacted != gotDeterministic {
+		if gotRedacted != gotSecretsOnly {
 			split++
 		}
 	}
-	// A corpus where no layer 2-6 rule fires, or where layers 1 and 7
-	// never add anything, cannot tell the two paths apart.
+	// A corpus where no secret layer fires, or where the PII layer never
+	// adds anything, cannot tell the two paths apart.
 	if masked == 0 || split == 0 {
-		t.Fatalf("corpus of %d texts: %d masked by layers 2-6, %d where layers 1 or 7 add regions; both must be non-zero", len(c.texts), masked, split)
+		t.Fatalf("corpus of %d texts: %d masked by the secret layers, %d where the PII layer adds regions; both must be non-zero", len(c.texts), masked, split)
 	}
-	t.Logf("%d texts: %d masked by layers 2-6, %d where layers 1 or 7 add regions", len(c.texts), masked, split)
+	t.Logf("%d texts: %d masked by the secret layers, %d where the PII layer adds regions", len(c.texts), masked, split)
 }

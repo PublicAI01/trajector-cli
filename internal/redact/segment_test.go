@@ -301,7 +301,7 @@ func TestSegment_KeepsALineThatIsNotASessionLine(t *testing.T) {
 
 func TestSegment_EnvelopeFieldsAreNotScanned(t *testing.T) {
 	t.Parallel()
-	secretLike := highEntropySecret
+	secretLike := recognizedSecret
 	capture := fixtureCapture()
 	capture.ProjectSubpath = "apps/" + secretLike
 	capture.ProjectIDHash = secretLike
@@ -332,7 +332,7 @@ func TestMetaSnapshot(t *testing.T) {
 		{
 			name:        "email in the description is masked and the layout kept",
 			content:     string(readFixture(t, "meta_snapshot.json")),
-			wantContent: strings.Replace(string(readFixture(t, "meta_snapshot.json")), "someone@example.org", "[REDACTED_EMAIL]", 1),
+			wantContent: strings.Replace(string(readFixture(t, "meta_snapshot.json")), "someone@company.org", "[REDACTED_EMAIL]", 1),
 		},
 		{
 			name:        "content without anything to mask is returned byte for byte",
@@ -627,9 +627,9 @@ func TestPIIIsMaskedWithoutConfiguration(t *testing.T) {
 	const marker = "REDACT_TEST_FRESH_PROCESS"
 	if os.Getenv(marker) == "1" {
 		cases := []struct{ name, in, want string }{
-			{name: "email", in: "contact someone@example.org now", want: "contact [REDACTED_EMAIL] now"},
+			{name: "email", in: "contact someone@company.org now", want: "contact [REDACTED_EMAIL] now"},
 			{name: "phone", in: "call 555-123-4567", want: "call [REDACTED_PHONE]"},
-			{name: "email in a segment", in: `{"type":"user","message":{"content":"someone@example.org"}}`, want: `{"type":"user","message":{"content":"[REDACTED_EMAIL]"}}`},
+			{name: "email in a segment", in: `{"type":"user","message":{"content":"someone@company.org"}}`, want: `{"type":"user","message":{"content":"[REDACTED_EMAIL]"}}`},
 		}
 		for _, tc := range cases {
 			var got string
@@ -659,19 +659,19 @@ func TestPIIIsMaskedWithoutConfiguration(t *testing.T) {
 	}
 }
 
-func TestJSONFieldPolicy_GitBranchIsDeterministic(t *testing.T) {
+func TestJSONFieldPolicy_GitBranchKeepsPIIAndLosesSecrets(t *testing.T) {
 	t.Parallel()
-	const randomLooking = "feat/aB3dEfGh1JkLmN0pQrStUvWxYz2Q9"
+	const branch = "review/" + fakeAddress
 	cases := []struct{ name, in, want string }{
 		{
-			name: "a random-looking branch name under gitBranch survives",
-			in:   `{"gitBranch":"` + randomLooking + `","type":"user"}`,
-			want: `{"gitBranch":"` + randomLooking + `","type":"user"}`,
+			name: "an address in a branch name under gitBranch survives",
+			in:   `{"gitBranch":"` + branch + `","type":"user"}`,
+			want: `{"gitBranch":"` + branch + `","type":"user"}`,
 		},
 		{
 			name: "the same value under an ordinary key is masked",
-			in:   `{"note":"` + randomLooking + `"}`,
-			want: `{"note":"feat/REDACTED"}`,
+			in:   `{"note":"` + branch + `"}`,
+			want: `{"note":"review/[REDACTED_EMAIL]"}`,
 		},
 		{
 			name: "a credential under gitBranch is still masked",
@@ -690,7 +690,7 @@ func TestJSONFieldPolicy_GitBranchIsDeterministic(t *testing.T) {
 }
 
 func TestGitSnapshotMasksThePathsAndLeavesWhatGitPrinted(t *testing.T) {
-	const secret = "sk-test-fake-xK9mZ2vL8nQ5rT1wY4bC7dF0gH3jE6pA"
+	const secret = recognizedSecret
 	const head = "d0cf90f327430f11f8a68493a58f402fa11d7c9e"
 	const parent = "4d0071c7e54967da4d11e6a397df9844797bdf81"
 	absent := strings.Repeat("0", 40)
@@ -731,12 +731,12 @@ func TestGitSnapshotMasksThePathsAndLeavesWhatGitPrinted(t *testing.T) {
 }
 
 func TestGitSnapshotMasksASecretInTheBranchName(t *testing.T) {
-	const secret = "sk-test-fake-xK9mZ2vL8nQ5rT1wY4bC7dF0gH3jE6pA"
+	const secret = recognizedSecret
 	const head = "d0cf90f327430f11f8a68493a58f402fa11d7c9e"
 
 	snap := envelope.NewGitSnapshot("s-1", "SessionStart", envelope.TriggerSessionStart,
 		envelope.Capture{ClientVersion: "test", Timestamp: "2026-09-18T10:00:00.000000000Z", ProjectIDHash: "hash-a", Injection: envelope.InjectionProxy},
-		"feat/"+secret+"-rotate", head, nil, nil, nil)
+		"feat/"+secret+"/rotate", head, nil, nil, nil)
 
 	masked, err := redact.GitSnapshot(snap)
 	if err != nil {

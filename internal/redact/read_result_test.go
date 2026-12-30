@@ -8,13 +8,15 @@ import (
 	"testing"
 )
 
-// fakeImageContent is base64 of random bytes: the shape an image or a
-// PDF has on a session line, and one the entropy layer masks in parts
-// wherever it reads it.
+// fakeImageContent is base64 of random bytes, the shape an image or a
+// PDF has on a session line, with a run in it that reads as an access key
+// id: a layer that reads the content masks that run.
 func fakeImageContent() string {
 	content := make([]byte, 3<<10)
 	_, _ = rand.NewChaCha8([32]byte{1}).Read(content)
-	return base64.StdEncoding.EncodeToString(content)
+	encoded := base64.StdEncoding.EncodeToString(content)
+	id := "/" + shadowedAWSKeyID + "+++"
+	return encoded[:len(id)] + id + encoded[2*len(id):]
 }
 
 // readLine is a session line on which Read opened a file: the content
@@ -37,7 +39,7 @@ func readLine(t *testing.T, resultType, content string) string {
 						"source": map[string]any{"type": "base64", "media_type": "image/png", "data": content},
 					}},
 				},
-				map[string]any{"type": "text", "text": "Use api_key=" + highEntropySecret + " for the next call."},
+				map[string]any{"type": "text", "text": "Use api_key=" + recognizedSecret + " for the next call."},
 			},
 		},
 		"toolUseResult": map[string]any{
@@ -46,7 +48,7 @@ func readLine(t *testing.T, resultType, content string) string {
 				"base64":       content,
 				"type":         "image/png",
 				"originalSize": 3 << 10,
-				"caption":      "token " + highEntropySecret,
+				"caption":      "token " + recognizedSecret,
 			},
 		},
 	})
@@ -78,7 +80,7 @@ func TestSegmentKeepsTheContentOfAReadResultAndMasksTheRestOfTheLine(t *testing.
 			if n := strings.Count(got, content); n != 2 {
 				t.Errorf("content stands %d times on the masked line, want 2 (block and Read result)", n)
 			}
-			if strings.Contains(got, highEntropySecret) {
+			if strings.Contains(got, recognizedSecret) {
 				t.Errorf("a secret elsewhere on the line was left in the clear: %s", got)
 			}
 		})

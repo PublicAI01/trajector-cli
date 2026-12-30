@@ -101,10 +101,10 @@ func Assemble(raw []byte) (json.RawMessage, error) {
 				// parameters the model emits no input tokens, so that empty
 				// delta is the whole of it. Parsing it anyway failed the whole
 				// assembly, which degraded the exchange to raw stream text —
-				// and a degraded record is one JSON string, so the entropy
-				// layer then masked the thinking signatures and ids the record
-				// exists to preserve verbatim, with no way to recover them by
-				// reassembling later. content_block_start already carried this
+				// and a degraded record is one JSON string, so redaction no
+				// longer sees the thinking signatures and ids as the fields it
+				// preserves verbatim, with no way to recover what it masks in
+				// them by reassembling later. content_block_start already carried this
 				// block's own input; leaving it is the observed truth.
 				// 2026-08-26.
 				if fragments := strings.TrimSpace(pending.String()); fragments != "" {
@@ -293,8 +293,8 @@ func parseEvents(raw []byte) ([]event, error) {
 			// Until 2026-09-04 this was an error, which is the wrong
 			// direction here. Failing the parse degrades the whole exchange
 			// to raw stream text, and a degraded record is a single JSON
-			// string, so the entropy layer then masks the thinking
-			// signatures and ids this record exists to keep verbatim. One
+			// string, so redaction no longer sees the thinking
+			// signatures and ids as the fields it keeps verbatim. One
 			// spec-legal line upstream could start emitting at any time
 			// would have cost observed truth on every stream. Skipping a
 			// field we never read costs nothing. A line carrying no colon

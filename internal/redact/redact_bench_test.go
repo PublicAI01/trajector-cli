@@ -230,7 +230,7 @@ func benchmarkLineContent(i int) string {
 	case i%991 == 0:
 		return "SSH key material follows:\n" + benchmarkOpenSSHPrivateKey
 	case i%137 == 0:
-		return "Use api_key=" + highEntropySecret + " when testing redaction throughput."
+		return "Use api_key=" + recognizedSecret + " when testing redaction throughput."
 	default:
 		return fmt.Sprintf(
 			"Line %04d: agent inspected files, summarized diffs, and wrote a long but ordinary prose chunk %s.",

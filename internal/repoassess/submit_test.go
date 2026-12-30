@@ -89,10 +89,10 @@ func TestEncode_KeepsTheNewestCommitsUpToTheBound(t *testing.T) {
 
 func TestEncode_MasksMessagesAndPaths(t *testing.T) {
 	p := encodeCommits(t, 1, repoassess.Commit{
-		Message: "Rotate the key\n\nIt was sent to dev.person@example.com by mistake.",
-		Paths:   paths("notes/dev.person@example.com.md"),
+		Message: "Rotate the key\n\nIt was sent to dev.person@company.org by mistake.",
+		Paths:   paths("notes/dev.person@company.org.md"),
 	})
-	if strings.Contains(string(p.Body.Bytes()), "dev.person@example.com") {
+	if strings.Contains(string(p.Body.Bytes()), "dev.person@company.org") {
 		t.Errorf("an email address was sent: %s", p.Body.Bytes())
 	}
 	if bad, err := conformance.RepoAssessmentStringViolations(p.Body.Bytes()); err != nil || len(bad) > 0 {

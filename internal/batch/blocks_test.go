@@ -239,8 +239,7 @@ func TestBuild_CountsAnImageAnEarlierBatchCarriedTowardsTheMostABatchMayHold(t *
 	}
 }
 
-// noisyPNG is a constructed image whose base64 reads as random text,
-// the kind the entropy layer masks parts of when it scans it.
+// noisyPNG is a constructed image whose base64 reads as random text.
 func noisyPNG(t *testing.T) string {
 	t.Helper()
 	img := image.NewGray(image.Rect(0, 0, 24, 16))

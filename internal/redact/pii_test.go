@@ -9,7 +9,7 @@ import (
 
 func TestPII_EmailDetection(t *testing.T) {
 	masked := []string{
-		"user@example.com",
+		"user@company.org",
 		"user+tag@domain.co.uk",
 		"first.last@company.org",
 		"a@b.com",
@@ -109,25 +109,25 @@ func TestPII_MultipleEmails(t *testing.T) {
 }
 
 func TestPII_ReplacementTokenFormat(t *testing.T) {
-	if got := redactedField(t, "user@example.com"); got != "[REDACTED_EMAIL]" {
+	if got := redactedField(t, fakeAddress); got != "[REDACTED_EMAIL]" {
 		t.Errorf("email token = %q, want [REDACTED_EMAIL]", got)
 	}
 	if got := redactedField(t, "call 555-123-4567"); got != "call [REDACTED_PHONE]" {
 		t.Errorf("phone token = %q, want call [REDACTED_PHONE]", got)
 	}
 	// Secrets keep the bare REDACTED placeholder beside the PII tokens.
-	if got := redactedField(t, "my key is "+highEntropySecret+" ok"); got != "my key is REDACTED ok" {
+	if got := redactedField(t, "my key is "+recognizedSecret+" ok"); got != "my key is REDACTED ok" {
 		t.Errorf("secret token = %q, want my key is REDACTED ok", got)
 	}
 }
 
 func TestPII_SecretAndPIICoexist(t *testing.T) {
-	input := "key=" + highEntropySecret + " and user@example.com"
+	input := "key=" + recognizedSecret + " and " + fakeAddress
 	got := redactedField(t, input)
-	if strings.Contains(got, highEntropySecret) {
+	if strings.Contains(got, recognizedSecret) {
 		t.Errorf("secret should be redacted, got %q", got)
 	}
-	if strings.Contains(got, "user@example.com") {
+	if strings.Contains(got, fakeAddress) {
 		t.Errorf("email should be redacted, got %q", got)
 	}
 	if !strings.Contains(got, "REDACTED") {
@@ -142,13 +142,13 @@ func TestPII_SecretAndPIICoexist(t *testing.T) {
 // JSONLBytes: email and phone in a content leaf must be masked with
 // their typed tokens.
 func TestPII_JSONLSessionLineMasked(t *testing.T) {
-	input := `{"type":"user","content":"reach me at jane.doe@example.com or 555-123-4567"}`
+	input := `{"type":"user","content":"reach me at jane.doe@company.org or 555-123-4567"}`
 	rb, err := redact.NewMasker().JSONLBytes([]byte(input))
 	if err != nil {
 		t.Fatalf("JSONLBytes: %v", err)
 	}
 	got := string(rb.Bytes())
-	if strings.Contains(got, "jane.doe@example.com") {
+	if strings.Contains(got, "jane.doe@company.org") {
 		t.Errorf("email should be masked in JSONL, got %q", got)
 	}
 	if strings.Contains(got, "555-123-4567") {
@@ -181,10 +181,39 @@ func TestPII_AllowlistedEmailsPreserved(t *testing.T) {
 	}
 
 	// Regular emails should still be masked.
-	got := redactedField(t, "contact user@example.com for info")
+	got := redactedField(t, "contact "+fakeAddress+" for info")
 	if !strings.Contains(got, "[REDACTED_EMAIL]") {
 		t.Errorf("non-allowlisted email should still be masked, got %q", got)
 	}
+}
+
+func TestPII_AddressAtAReservedDomainIsPreserved(t *testing.T) {
+	t.Parallel()
+	var cases []stringRedactionCase
+	for _, address := range []string{
+		"alice@example.com", "bob@mail.example.org", "carol@example.net", "Dave@EXAMPLE.com",
+		"ops@corp.test", "ops@host.invalid", "ops@docs.example", "root@box.localhost",
+	} {
+		in := "mail " + address + " now"
+		cases = append(cases, stringRedactionCase{name: address, input: in, want: in})
+	}
+	for _, address := range []string{"alice@notexample.com", "alice@example.com.cn", "alice@example.io", "alice@latest.dev"} {
+		cases = append(cases, stringRedactionCase{name: address, input: "mail " + address + " now", want: "mail [REDACTED_EMAIL] now"})
+	}
+	assertFieldRedactionCases(t, cases)
+}
+
+func TestPII_ScaledImageFileNameIsPreserved(t *testing.T) {
+	t.Parallel()
+	var cases []stringRedactionCase
+	for _, name := range []string{"Icon@2x.png", "logo@3x.webp", "splash@10x.jpeg", "a-b_c@2x.PNG", "chart@2x.pdf"} {
+		in := "open assets/" + name + " next"
+		cases = append(cases, stringRedactionCase{name: name, input: in, want: in})
+	}
+	for _, address := range []string{"icon@2x.com", "icon@x.png", "icon@mail.2x.png"} {
+		cases = append(cases, stringRedactionCase{name: address, input: "open " + address, want: "open [REDACTED_EMAIL]"})
+	}
+	assertFieldRedactionCases(t, cases)
 }
 
 func TestPII_GitAuthorNoreplyPreserved(t *testing.T) {
@@ -232,24 +261,15 @@ func TestPIIEnabled_JSONLPathFieldsStillSkipped(t *testing.T) {
 	}
 }
 
-func TestPIIEnabled_SecretPatternExcludesSlash(t *testing.T) {
-	// This path was being redacted when / was in the entropy-layer pattern.
-	input := "/private/var/folders/v4/31cd3cg52_sfrpb1mbtr7q7r0000gn/T/TestE2E_Something/controller"
-	got := redactedString(t, input)
-	if got != input {
-		t.Errorf("path with slashes should NOT be redacted\n  input: %q\n  got:   %q", input, got)
-	}
-}
-
 func TestPII_JSONLSkippedFieldWithEmail(t *testing.T) {
 	// Email in file_path field should NOT be redacted (field is skipped).
 	// Email in content field SHOULD be redacted.
-	input := `{"file_path":"user@example.com/project/file.go","content":"contact admin@test.org"}`
+	input := `{"file_path":"user@company.org/project/file.go","content":"contact admin@company.org"}`
 	got := redactedString(t, input)
-	if !strings.Contains(got, "user@example.com") {
+	if !strings.Contains(got, "user@company.org") {
 		t.Errorf("email in file_path should NOT be redacted, got: %s", got)
 	}
-	if strings.Contains(got, "admin@test.org") {
+	if strings.Contains(got, "admin@company.org") {
 		t.Errorf("email in content should be redacted, got: %s", got)
 	}
 }

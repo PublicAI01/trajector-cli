@@ -39,7 +39,7 @@ func maskedContent(t *testing.T, s string) string {
 func TestNarrowingToOneCategoryLeavesTheOtherShapeAlone(t *testing.T) {
 	narrowPII(t, piiEmail)
 
-	got := maskedContent(t, "email user@example.com phone 555-123-4567")
+	got := maskedContent(t, "email user@company.org phone 555-123-4567")
 	if !strings.Contains(got, "[REDACTED_EMAIL]") {
 		t.Errorf("email was not masked: %q", got)
 	}
@@ -51,7 +51,7 @@ func TestNarrowingToOneCategoryLeavesTheOtherShapeAlone(t *testing.T) {
 func TestNarrowingToNoCategoryMasksNoPII(t *testing.T) {
 	narrowPII(t)
 
-	input := "contact user@example.com and call 555-123-4567"
+	input := "contact user@company.org and call 555-123-4567"
 	if got := maskedContent(t, input); got != input {
 		t.Errorf("got %q, want %q", got, input)
 	}
@@ -60,7 +60,7 @@ func TestNarrowingToNoCategoryMasksNoPII(t *testing.T) {
 func TestTheDefaultCategoriesMaskEmailAndPhone(t *testing.T) {
 	narrowPII(t, defaultPIICategories...)
 
-	if got := maskedContent(t, "user@example.com"); got != "[REDACTED_EMAIL]" {
+	if got := maskedContent(t, "user@company.org"); got != "[REDACTED_EMAIL]" {
 		t.Errorf("email token = %q", got)
 	}
 	if got := maskedContent(t, "call 555-123-4567"); got != "call [REDACTED_PHONE]" {

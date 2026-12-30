@@ -3,7 +3,7 @@
   "toolUseId": "toolu_01FixtureToolUse0002",
   "parentAgentId": null,
   "spawnDepth": 1,
-  "description": "Contact someone@example.org about the widget",
+  "description": "Contact someone@company.org about the widget",
   "createdAt": 1756720800000,
   "status": "completed"
 }

@@ -9,8 +9,9 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/redact"
 )
 
-// highEntropySecret is a string with Shannon entropy > 4.5 that will trigger redaction.
-const highEntropySecret = "sk-ant-api03-xK9mZ2vL8nQ5rT1wY4bC7dF0gH3jE6pA"
+// recognizedSecret is a fake token whose format names it a secret
+// wherever it stands, with no key or context beside it.
+const recognizedSecret = "sbp" + "_fake7f91c2d8e4a6b3f05b21d8e64a90c07e3f9a"
 
 var fakeOpenSSHPrivateKey = makeFakeOpenSSHPrivateKey(`b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
 QyNTUxOQAAACB7ZlJ8tkWCKdRJRGF1BngP3bkNbz8bMF6Yl5xLJp9m1QAAAJj2M3UO9jN1
@@ -28,6 +29,10 @@ func makeFakeOpenSSHPrivateKey(payload string) string {
 func openSSHPrivateKeyMarker(kind string) string {
 	return "-----" + kind + " " + "OPEN" + "SSH" + " " + "PRIVATE" + " KEY-----"
 }
+
+// fakeAddress is an address no reserved domain covers, so the PII layer
+// masks it wherever it reads it.
+const fakeAddress = "dev.person@company.org"
 
 // redactedString feeds raw text through JSONLBytes. Text that is not
 // valid JSON takes the raw-line path, so this exercises the full
@@ -110,7 +115,7 @@ func TestJSONLBytes_RawTextNoSecrets(t *testing.T) {
 }
 
 func TestJSONLBytes_RawTextWithSecret(t *testing.T) {
-	input := []byte("my key is " + highEntropySecret + " ok")
+	input := []byte("my key is " + recognizedSecret + " ok")
 	result, err := redact.NewMasker().JSONLBytes(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -136,12 +141,12 @@ func TestJSONLBytes_NoSecrets(t *testing.T) {
 }
 
 func TestJSONLBytes_WithSecret(t *testing.T) {
-	input := []byte(`{"type":"text","content":"key=` + highEntropySecret + `"}`)
+	input := []byte(`{"type":"text","content":"key=` + recognizedSecret + `"}`)
 	result, err := redact.NewMasker().JSONLBytes(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	expected := []byte(`{"type":"text","content":"REDACTED"}`)
+	expected := []byte(`{"type":"text","content":"key=REDACTED"}`)
 	if !bytes.Equal(result.Bytes(), expected) {
 		t.Errorf("got %q, want %q", result.Bytes(), expected)
 	}
@@ -176,7 +181,7 @@ func TestAlreadyRedacted(t *testing.T) {
 
 func TestJSONLBytes_TopLevelArray(t *testing.T) {
 	// Top-level JSON arrays are valid JSONL and should be redacted.
-	input := `["` + highEntropySecret + `","normal text"]`
+	input := `["` + recognizedSecret + `","normal text"]`
 	result := redactedString(t, input)
 	expected := `["REDACTED","normal text"]`
 	if result != expected {
@@ -198,13 +203,13 @@ func TestJSONLBytes_MultipleObjects_AllRedacted(t *testing.T) {
 	// secrets in ALL objects, not just the first. The single-JSON fast path must
 	// not accidentally consume only the first object and return early.
 	input := `{"content":"safe text","id":"abc"}
-{"content":"key=` + highEntropySecret + `","id":"def"}
+{"content":"key=` + recognizedSecret + `","id":"def"}
 {"content":"also safe","id":"ghi"}`
 
 	result := redactedString(t, input)
 
 	// The secret in the second line should be redacted.
-	if strings.Contains(result, highEntropySecret) {
+	if strings.Contains(result, recognizedSecret) {
 		t.Error("secret in second JSONL object was not redacted")
 	}
 	if !strings.Contains(result, "REDACTED") {
@@ -229,7 +234,7 @@ func TestJSONLBytes_MultipleObjects_AllRedacted(t *testing.T) {
 
 func TestJSONLBytes_InvalidJSONLine(t *testing.T) {
 	// Lines that aren't valid JSON should be processed with normal string redaction.
-	input := `{"type":"text", "invalid ` + highEntropySecret + " json"
+	input := `{"type":"text", "invalid ` + recognizedSecret + " json"
 	result := redactedString(t, input)
 	expected := `{"type":"text", "invalid REDACTED json`
 	if result != expected {
@@ -239,7 +244,7 @@ func TestJSONLBytes_InvalidJSONLine(t *testing.T) {
 
 func TestJSONLBytes_FieldSkipPolicy(t *testing.T) {
 	t.Parallel()
-	// For each key, a document {"<key>":"<high-entropy secret>"} is run through
+	// For each key, a document {"<key>":"<email address>"} is run through
 	// JSONLBytes. Protected keys (signatures, IDs, paths) must keep the value
 	// verbatim; every other key must have it masked.
 	tests := []struct {
@@ -287,7 +292,7 @@ func TestJSONLBytes_FieldSkipPolicy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.key, func(t *testing.T) {
 			t.Parallel()
-			doc, err := json.Marshal(map[string]string{tt.key: highEntropySecret})
+			doc, err := json.Marshal(map[string]string{tt.key: fakeAddress})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -299,9 +304,9 @@ func TestJSONLBytes_FieldSkipPolicy(t *testing.T) {
 			if err := json.Unmarshal(rb.Bytes(), &out); err != nil {
 				t.Fatalf("redacted output is not valid JSON: %v", err)
 			}
-			want := "REDACTED"
+			want := "[REDACTED_EMAIL]"
 			if tt.skipped {
-				want = highEntropySecret
+				want = fakeAddress
 			}
 			if out[tt.key] != want {
 				t.Errorf("value of %q = %q, want %q", tt.key, out[tt.key], want)
@@ -312,14 +317,14 @@ func TestJSONLBytes_FieldSkipPolicy(t *testing.T) {
 
 func TestJSONLBytes_SkippedFieldValueCollision(t *testing.T) {
 	t.Parallel()
-	input := `{"session_id":"` + highEntropySecret + `","content":"` + highEntropySecret + `"}`
+	input := `{"session_id":"` + fakeAddress + `","content":"` + fakeAddress + `"}`
 
 	result := redactedString(t, input)
 
-	if !strings.Contains(result, `"session_id":"`+highEntropySecret+`"`) {
+	if !strings.Contains(result, `"session_id":"`+fakeAddress+`"`) {
 		t.Fatalf("expected skipped session_id to be preserved, got: %s", result)
 	}
-	if !strings.Contains(result, `"content":"REDACTED"`) {
+	if !strings.Contains(result, `"content":"[REDACTED_EMAIL]"`) {
 		t.Fatalf("expected content field to be redacted, got: %s", result)
 	}
 }
@@ -331,16 +336,16 @@ func TestJSONLBytes_ArrayElementCollisionPreservesProtectedFields(t *testing.T) 
 	// collides with the value of a protected field (path, id, signature), the
 	// protected field must stay byte-for-byte intact: observed values are never
 	// rewritten. Only the array copy is masked.
-	input := `{"file_path":"` + highEntropySecret + `","cwd":"` + highEntropySecret + `","thinkingSignature":"` + highEntropySecret + `","session_id":"` + highEntropySecret + `","attachments":["` + highEntropySecret + `"]}`
+	input := `{"file_path":"` + fakeAddress + `","cwd":"` + fakeAddress + `","thinkingSignature":"` + fakeAddress + `","session_id":"` + fakeAddress + `","attachments":["` + fakeAddress + `"]}`
 
 	got := redactedString(t, input)
 	for _, field := range []string{"file_path", "cwd", "thinkingSignature", "session_id"} {
-		if !strings.Contains(got, `"`+field+`":"`+highEntropySecret+`"`) {
+		if !strings.Contains(got, `"`+field+`":"`+fakeAddress+`"`) {
 			t.Errorf("protected field %q was rewritten: %s", field, got)
 		}
 	}
-	if !strings.Contains(got, `"attachments":["REDACTED"]`) {
-		t.Errorf("array copy of the secret was not masked: %s", got)
+	if !strings.Contains(got, `"attachments":["[REDACTED_EMAIL]"]`) {
+		t.Errorf("array copy of the address was not masked: %s", got)
 	}
 }
 
@@ -349,13 +354,13 @@ func TestJSONLBytes_ArrayUnderSkippedKeyPreserved(t *testing.T) {
 	// A container that is the value of a protected field is protected as a
 	// whole: elements of an ids array keep their observed values even though
 	// the same value is masked in an unprotected position.
-	input := `{"session_ids":["` + highEntropySecret + `"],"content":"` + highEntropySecret + `"}`
+	input := `{"session_ids":["` + fakeAddress + `"],"content":"` + fakeAddress + `"}`
 
 	got := redactedString(t, input)
-	if !strings.Contains(got, `"session_ids":["`+highEntropySecret+`"]`) {
+	if !strings.Contains(got, `"session_ids":["`+fakeAddress+`"]`) {
 		t.Errorf("element of protected ids array was rewritten: %s", got)
 	}
-	if !strings.Contains(got, `"content":"REDACTED"`) {
+	if !strings.Contains(got, `"content":"[REDACTED_EMAIL]"`) {
 		t.Errorf("content field was not masked: %s", got)
 	}
 }
@@ -364,8 +369,8 @@ func TestJSONLBytes_NestedArrayUnderProtectedKeyKeepsItsElements(t *testing.T) {
 	t.Parallel()
 	// The element protection reaches through nested arrays: they are still the
 	// protected key's own value, not an object carrying field names of its own.
-	got := redactedString(t, `{"session_ids":[["`+highEntropySecret+`"]]}`)
-	if !strings.Contains(got, `[["`+highEntropySecret+`"]]`) {
+	got := redactedString(t, `{"session_ids":[["`+fakeAddress+`"]]}`)
+	if !strings.Contains(got, `[["`+fakeAddress+`"]]`) {
 		t.Errorf("element of a nested array under a protected key was rewritten: %s", got)
 	}
 }
@@ -377,9 +382,8 @@ func TestJSONLBytes_ObjectInsideProtectedArrayIsJudgedOnItsOwnKeys(t *testing.T)
 	// as the key's direct value or inside that array. Until 2026-09-02 the
 	// array frame folded the owning key's policy into the container policy,
 	// which does reach into nested objects: every field of every object in an
-	// array owned by a *signature key went out past all seven layers, and one
-	// owned by an *id/*ids/path key past the entropy layer that is the only
-	// thing masking a credential of no recognizable format.
+	// array owned by a *signature key went out past every layer, and one
+	// owned by an *id/*ids/path key past the PII layer.
 	//
 	// The direct-value document is asserted beside each nested one because it
 	// is the behaviour the nested one has to match: the two must not disagree
@@ -387,13 +391,13 @@ func TestJSONLBytes_ObjectInsideProtectedArrayIsJudgedOnItsOwnKeys(t *testing.T)
 	for _, key := range []string{"signature", "thinkingSignature", "record_ids", "trace_id", "file_path", "cwd"} {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
-			nested := redactedString(t, `{"`+key+`":[{"pw":"`+highEntropySecret+`"}]}`)
-			if strings.Contains(nested, highEntropySecret) {
-				t.Errorf("secret in an object inside an array owned by %q was left unmasked: %s", key, nested)
+			nested := redactedString(t, `{"`+key+`":[{"pw":"`+recognizedSecret+`","contact":"`+fakeAddress+`"}]}`)
+			if strings.Contains(nested, recognizedSecret) || strings.Contains(nested, fakeAddress) {
+				t.Errorf("secret or address in an object inside an array owned by %q was left unmasked: %s", key, nested)
 			}
-			direct := redactedString(t, `{"`+key+`":{"pw":"`+highEntropySecret+`"}}`)
-			if strings.Contains(direct, highEntropySecret) {
-				t.Errorf("secret in an object owned by %q was left unmasked: %s", key, direct)
+			direct := redactedString(t, `{"`+key+`":{"pw":"`+recognizedSecret+`","contact":"`+fakeAddress+`"}}`)
+			if strings.Contains(direct, recognizedSecret) || strings.Contains(direct, fakeAddress) {
+				t.Errorf("secret or address in an object owned by %q was left unmasked: %s", key, direct)
 			}
 		})
 	}
@@ -404,10 +408,10 @@ func TestJSONLBytes_ObjectKeyNeverReplaced(t *testing.T) {
 	// An object key spelled exactly like a replaced value must never be
 	// rewritten: keys are structure, and masking one changes the document's
 	// shape instead of hiding a secret.
-	input := `{"items":["` + highEntropySecret + `"],"` + highEntropySecret + `":"safe"}`
+	input := `{"items":["` + recognizedSecret + `"],"` + recognizedSecret + `":"safe"}`
 
 	got := redactedString(t, input)
-	if !strings.Contains(got, `"`+highEntropySecret+`":"safe"`) {
+	if !strings.Contains(got, `"`+recognizedSecret+`":"safe"`) {
 		t.Errorf("object key was rewritten: %s", got)
 	}
 	if !strings.Contains(got, `"items":["REDACTED"]`) {
@@ -418,18 +422,18 @@ func TestJSONLBytes_ObjectKeyNeverReplaced(t *testing.T) {
 func TestJSONLBytes_PreservesThinkingSignature(t *testing.T) {
 	t.Parallel()
 	// Extended-thinking signatures are stored under keys like
-	// "thinkingSignature". Their base64 value is high-entropy; redacting it
-	// corrupts the signature, which must be preserved verbatim.
-	input := `{"type":"thinking","thinking":"plan","thinkingSignature":"` + highEntropySecret + `"}`
+	// "thinkingSignature". Rewriting a part of one that reads like a
+	// secret corrupts the signature, which must be preserved verbatim.
+	input := `{"type":"thinking","thinking":"plan","thinkingSignature":"` + recognizedSecret + `"}`
 
 	result := redactedString(t, input)
-	if !strings.Contains(result, `"thinkingSignature":"`+highEntropySecret+`"`) {
+	if !strings.Contains(result, `"thinkingSignature":"`+recognizedSecret+`"`) {
 		t.Fatalf("expected thinkingSignature to be preserved verbatim, got: %s", result)
 	}
 }
 
-// Credentials that no entropy check flags: each is named by a layer that
-// recognizes its format. They are what a protected field must still mask.
+// Each of these is named by a layer that recognizes its format. They are
+// what a protected field must still mask.
 var formatRecognizedCredentials = map[string]string{
 	"supabase personal access token": "sbp_a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
 	"credentialed postgres URI":      "postgres://svc:s3cr3t-p4ss@db.internal:5432/app",
@@ -439,11 +443,11 @@ var formatRecognizedCredentials = map[string]string{
 
 func TestJSONLBytes_ProtectedFieldStillMasksFormatRecognizedCredentials(t *testing.T) {
 	t.Parallel()
-	// A field protected from the entropy layer is not protected from the
-	// layers that name a credential by its own format. Until 2026-08-31 the
+	// A field protected from the PII layer is not protected from the layers
+	// that name a credential by its own format. Until 2026-08-31 the
 	// protection was all-or-nothing, so a credential under any key ending in
 	// "id" — aws_access_key_id, connection_id, an *_ids array — went out in
-	// the clear past all seven layers.
+	// the clear past every layer.
 	for _, key := range []string{"connection_id", "aws_access_key_id", "file_path", "cwd"} {
 		for name, secret := range formatRecognizedCredentials {
 			t.Run(key+"/"+name, func(t *testing.T) {
@@ -478,8 +482,8 @@ func TestJSONLBytes_ProtectedArrayStillMasksFormatRecognizedCredentials(t *testi
 func TestJSONLBytes_ProtectedFieldKeepsObservedIdentities(t *testing.T) {
 	t.Parallel()
 	// The other half of the same policy, and the guard on the split above:
-	// these fields carry high-entropy observed facts, and if a layer 2-6
-	// rule ever starts matching an id or a signature the record is
+	// these fields carry observed facts, and if a secret layer's rule ever
+	// starts matching an id or a signature the record is
 	// corrupted with no way to recover it by reassembling later.
 	observed := map[string]string{
 		"id":          "msg_01XFDUDYJgAACzvnptvVoYEL",
@@ -509,12 +513,9 @@ func TestJSONLBytes_ProtectedFieldKeepsObservedIdentities(t *testing.T) {
 }
 
 func TestPatternDetection(t *testing.T) {
-	// These secrets have entropy ~3.9, below the 4.5 threshold, so
-	// entropy-only detection misses them. Betterleaks pattern matching
-	// should catch them.
 	assertFieldRedactionCases(t, []stringRedactionCase{
 		{
-			name:  "AWS access key (entropy ~3.9, below 4.5 threshold)",
+			name:  "AWS access key",
 			input: "key=AKIAYRWQG5EJLPZLBYNP",
 			want:  "key=REDACTED",
 		},
@@ -542,9 +543,8 @@ func supabasePersonalPrefix() string    { return "sb" + "p_" }
 func supabasePublishablePrefix() string { return "sb" + "_publishable_" }
 
 // TestSupabaseProviderTokens covers issue #1716: Supabase sb_secret_
-// API keys and sbp_ personal access tokens are low-entropy and, captured in
-// isolation, are missed by the entropy layer (threshold 4.5; the issue reports
-// entropy 4.199 for the sb_secret_ probe value). betterleaks coverage differs
+// API keys and sbp_ personal access tokens captured in isolation.
+// betterleaks coverage differs
 // per prefix: its sb_secret_ rule is a composite rule that only fires when a
 // *.supabase.co URL is co-present, so a bare sb_secret_ value never reaches
 // its filter at all; its sbp_ rule fires standalone but requires an exact
@@ -555,9 +555,9 @@ func supabasePublishablePrefix() string { return "sb" + "_publishable_" }
 func TestSupabaseProviderTokens(t *testing.T) {
 	t.Parallel()
 
-	secret := supabaseSecretPrefix() + "probe_20260710_7f91c2d8e4a6b3f0" // entropy 4.199, below the 4.5 threshold
+	secret := supabaseSecretPrefix() + "probe_20260710_7f91c2d8e4a6b3f0"
 	realSecret := supabaseSecretPrefix() + "9uM4GhB0STF5R4K3HxQtlg_bzWW6DRj"
-	sbpToken := supabasePersonalPrefix() + "test_probe_20260710_test_probe_2026071" // also below the entropy threshold
+	sbpToken := supabasePersonalPrefix() + "test_probe_20260710_test_probe_2026071"
 	// Real Supabase key bodies are base64url, which includes '-'. No other
 	// fixture in this test contains a hyphen, so the charset's '-' member is
 	// otherwise unpinned: narrowing [A-Za-z0-9_-] / [a-z0-9_-] to drop the
@@ -585,10 +585,7 @@ func TestSupabaseProviderTokens(t *testing.T) {
 			want:  "service_role key: REDACTED",
 		},
 		{
-			// Canonical .env form. The chosen token value is low-entropy
-			// (quoting has no effect on entropy-layer matching), so the
-			// entropy layer misses it, isolating the deterministic provider
-			// layer.
+			// Canonical .env form.
 			name:  "sb_secret_ in env-style double-quoted assignment",
 			input: `SUPABASE_SERVICE_ROLE_KEY="` + secret + `"`,
 			want:  `SUPABASE_SERVICE_ROLE_KEY="REDACTED"`,
@@ -677,8 +674,7 @@ func TestSupabaseProviderTokenLengthBoundaries(t *testing.T) {
 // TestSupabaseProviderTokenOverRedactionGuards pins that the
 // deterministic provider layer does not over-redact. Publishable keys are
 // designed to be embedded in client code and are intentionally not targeted by
-// this layer (a low-entropy publishable value therefore passes through it; a
-// high-entropy real one would still be caught by the entropy layer). A bare
+// this layer. A bare
 // prefix or a prefix with a too-short body is not a credential.
 func TestSupabaseProviderTokenOverRedactionGuards(t *testing.T) {
 	t.Parallel()
@@ -689,10 +685,6 @@ func TestSupabaseProviderTokenOverRedactionGuards(t *testing.T) {
 
 	assertFieldRedactionCases(t, []stringRedactionCase{
 		{
-			// The publishable fixture is low-entropy (quoting has no effect on
-			// entropy-layer matching), so the entropy layer does not flag it,
-			// proving the provider layer itself does not target publishable
-			// keys.
 			name:  "publishable key is not targeted by the provider layer",
 			input: `NEXT_PUBLIC_SUPABASE_KEY="` + publishable + `"`,
 			want:  `NEXT_PUBLIC_SUPABASE_KEY="` + publishable + `"`,
@@ -1353,7 +1345,7 @@ func TestJSONLBytes_RootPasswordJSONKeysRedacted(t *testing.T) {
 func TestJSONLBytes_ObjectSkipPolicy(t *testing.T) {
 	t.Parallel()
 	// Objects with "type":"image", "type":"image_url", or "type":"base64" carry
-	// binary payloads, not text; their high-entropy data must be preserved
+	// binary payloads, not text; their data must be preserved
 	// verbatim. The exemption covers "data" only — see
 	// TestJSONLBytes_ImagePayloadSkipDoesNotCoverURL. Any other object has its
 	// string values redacted normally.
@@ -1364,37 +1356,37 @@ func TestJSONLBytes_ObjectSkipPolicy(t *testing.T) {
 	}{
 		{
 			name:      "image type is skipped",
-			input:     `{"type":"image","data":"` + highEntropySecret + `"}`,
+			input:     `{"type":"image","data":"` + recognizedSecret + `"}`,
 			preserved: true,
 		},
 		{
 			name:      "image_url type skips only its data payload",
-			input:     `{"type":"image_url","data":"` + highEntropySecret + `"}`,
+			input:     `{"type":"image_url","data":"` + recognizedSecret + `"}`,
 			preserved: true,
 		},
 		{
 			name:      "image_url url is not a binary payload and is scanned",
-			input:     `{"type":"image_url","url":"` + highEntropySecret + `"}`,
+			input:     `{"type":"image_url","url":"` + recognizedSecret + `"}`,
 			preserved: false,
 		},
 		{
 			name:      "base64 type is skipped",
-			input:     `{"type":"base64","data":"` + highEntropySecret + `"}`,
+			input:     `{"type":"base64","data":"` + recognizedSecret + `"}`,
 			preserved: true,
 		},
 		{
 			name:      "text type is not skipped",
-			input:     `{"type":"text","content":"` + highEntropySecret + `"}`,
+			input:     `{"type":"text","content":"` + recognizedSecret + `"}`,
 			preserved: false,
 		},
 		{
 			name:      "no type field is not skipped",
-			input:     `{"content":"` + highEntropySecret + `"}`,
+			input:     `{"content":"` + recognizedSecret + `"}`,
 			preserved: false,
 		},
 		{
 			name:      "non-string type is not skipped",
-			input:     `{"type":42,"content":"` + highEntropySecret + `"}`,
+			input:     `{"type":42,"content":"` + recognizedSecret + `"}`,
 			preserved: false,
 		},
 	}
@@ -1403,11 +1395,11 @@ func TestJSONLBytes_ObjectSkipPolicy(t *testing.T) {
 			t.Parallel()
 			got := redactedString(t, tt.input)
 			if tt.preserved {
-				if !strings.Contains(got, highEntropySecret) {
+				if !strings.Contains(got, recognizedSecret) {
 					t.Errorf("expected secret to be preserved inside skipped object, got: %s", got)
 				}
 			} else {
-				if strings.Contains(got, highEntropySecret) {
+				if strings.Contains(got, recognizedSecret) {
 					t.Errorf("expected secret to be redacted, got: %s", got)
 				}
 				if !strings.Contains(got, "REDACTED") {
@@ -1470,49 +1462,78 @@ func TestRawLine_JSONEscapeSequences(t *testing.T) {
 	})
 }
 
-// toolUseID has the shape of a Claude Code tool-use id: "toolu_01" and
-// 22 base62 characters. Its entropy is above the layer's threshold, which
-// TestEntropyLayer_ToolUseIDExemptionIsExact confirms through the
-// "toolu_02" spelling being masked.
 const toolUseID = "toolu_01Xk9mQ2vL8nR5tW1yB4cF7d"
 
-func TestEntropyLayer_KeepsToolUseIDInFreeText(t *testing.T) {
+func TestProviderKeyWithNoKeyNameIsRedacted(t *testing.T) {
+	t.Parallel()
+	const body = "q7Rz2LmX9vKc4TnB8sWd6YhF3gJp5QeA0uNi1ZoVxCbMrEtDyHkSaGfUwPlI7jO2" // 64 characters
+	keys := map[string]string{
+		"GitHub personal":     "gh" + "p_" + body[:36],
+		"GitHub OAuth":        "gh" + "o_" + body[:36],
+		"GitHub user":         "gh" + "u_" + body[:36],
+		"GitHub server":       "gh" + "s_" + body[:36],
+		"GitHub refresh":      "gh" + "r_" + body[:36],
+		"GitHub fine-grained": "github" + "_pat_" + body[:60],
+		"Anthropic":           "sk" + "-ant-" + body[:20],
+		"Anthropic OAuth":     "sk" + "-ant-oat01-" + body[:40] + "-" + body[:50] + "AA",
+		"OpenAI project":      "sk" + "-proj-" + body[:20],
+		"gateway":             "sk" + "-" + body[:48],
+		"gateway, short hex":  "sk" + "-" + "0f3a9c5e7b1d48260f3a9c5e7b1d4826",
+		"Google":              "AI" + "za" + body[:35],
+		"Slack bot":           "xo" + "xb-" + body[:10],
+		"Slack user":          "xo" + "xp-" + body[:10],
+		"Slack app":           "xo" + "xa-" + body[:10],
+		"Slack refresh":       "xo" + "xr-" + body[:10],
+		"Slack legacy":        "xo" + "xs-" + body[:10],
+		"AWS long-term":       "AK" + "IA" + "Q7RZ2LMX5VKC4TNB",
+		"AWS session":         "AS" + "IA" + "Q7RZ2LMX5VKC4TNB",
+		"Supabase secret":     "sb" + "_secret_" + body[:20],
+		"Supabase personal":   "sb" + "p_" + strings.ToLower(body[:20]),
+		"private key block": "-----BEGIN " + "PRIVATE KEY-----\n" + body + "\n" + body + "\n" + body[:40] +
+			"\n-----END " + "PRIVATE KEY-----",
+	}
+	for name, key := range keys {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if name != "private key block" {
+				// Not JSON, so the line is masked as raw text.
+				for _, before := range []string{`\n`, `\t`, `\u003c`} {
+					in := `{"content":"one` + before + key + ` two`
+					if got, want := redactedString(t, in), `{"content":"one`+before+`REDACTED two`; got != want {
+						t.Errorf("got %q, want %q", got, want)
+					}
+				}
+			}
+			for _, around := range [][2]string{{"", ""}, {"use ", " now"}, {"改用", "。"}, {`{"argv":["`, `"]}`}} {
+				got := redactedField(t, around[0]+key+around[1])
+				if want := around[0] + "REDACTED" + around[1]; got != want {
+					t.Errorf("around %q: got %q, want %q", around, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestIdentifierThatOnlyResemblesAProviderKeyIsKept(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{
+		"task-force-one-two-three-four-five", "disk-usage-of-the-whole-build-machine", "sk-short-name",
+	} {
+		if got := redactedField(t, text); got != text {
+			t.Errorf("got %q, want %q", got, text)
+		}
+	}
+}
+
+func TestToolUseIDInFreeTextIsKept(t *testing.T) {
 	t.Parallel()
 	notice := "<task-notification>\n<tool-use-id>" + toolUseID + "</tool-use-id>\n<status>completed</status>\n</task-notification>"
 	if got := redactedField(t, notice); got != notice {
 		t.Errorf("as a string value: got %q, want it unchanged", got)
 	}
-	// Not JSON, so the line is scanned as raw text; the `\n` before the
-	// id is an escape the entropy match starts inside of.
 	raw := `notification:\n` + toolUseID + ` done`
 	if got := redactedString(t, raw); got != raw {
 		t.Errorf("as a raw line: got %q, want it unchanged", got)
-	}
-}
-
-func TestEntropyLayer_ToolUseIDExemptionIsExact(t *testing.T) {
-	t.Parallel()
-	const tail = "Zp3Hq8Ws2Kd6Nj0Vb7Gm"
-	tests := []struct {
-		name  string
-		input string
-	}{
-		{"one character more", toolUseID + "Q"},
-		{"secret appended", toolUseID + tail},
-		{"secret appended after a dash", toolUseID + "-" + tail},
-		{"secret appended after an underscore", toolUseID + "_" + tail},
-		{"secret prepended", tail + toolUseID},
-		{"other version prefix", strings.Replace(toolUseID, "toolu_01", "toolu_02", 1)},
-		{"dash in the body", strings.Replace(toolUseID, "Q2v", "Q-v", 1)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := redactedField(t, "value: "+tt.input+" end")
-			if strings.Contains(got, tt.input) || !strings.Contains(got, "REDACTED") {
-				t.Errorf("got %q, want %q masked", got, tt.input)
-			}
-		})
 	}
 }
 
@@ -1523,8 +1544,8 @@ func TestRealSecretsStillCaught(t *testing.T) {
 		input string
 	}{
 		{
-			name:  "high entropy API key",
-			input: "api_key=" + highEntropySecret,
+			name:  "API key under a key that names one",
+			input: "api_key=" + recognizedSecret,
 		},
 		{
 			name:  "AWS access key (pattern-based)",
@@ -1575,10 +1596,8 @@ func TestJSONLBytes_PathFieldsPreserved(t *testing.T) {
 func TestJSONLBytes_PrettyPrintedJSON_IDsPreserved(t *testing.T) {
 	t.Parallel()
 	// Simulates OpenCode's pretty-printed JSON export format.
-	// High-entropy IDs (like msg_cb99a444f001Ftd3kTVmr8XQHZ with entropy > 4.5,
-	// above the redaction threshold) must be preserved. Before the fix,
-	// line-by-line processing couldn't parse individual lines of pretty-printed
-	// JSON and fell back to entropy-based redaction, corrupting these IDs.
+	// Its lines are not JSON each on their own, so the export must be read as
+	// one document for the field policy to reach its IDs.
 	input := `{
   "info": {
     "id": "ses_309461a8bffeQfY7CYDOUHX6VP",
@@ -1669,7 +1688,7 @@ func TestJSONLBytes_PrettyPrintedJSON_SecretsStillCaught(t *testing.T) {
         {
           "id": "prt_test789",
           "type": "text",
-          "text": "your api key is ` + highEntropySecret + `"
+          "text": "your api key is ` + recognizedSecret + `"
         }
       ]
     }
@@ -1679,7 +1698,7 @@ func TestJSONLBytes_PrettyPrintedJSON_SecretsStillCaught(t *testing.T) {
 	result := redactedString(t, input)
 
 	// Secret in text content should be redacted.
-	if strings.Contains(result, highEntropySecret) {
+	if strings.Contains(result, recognizedSecret) {
 		t.Error("secret in text field was not redacted")
 	}
 	if !strings.Contains(result, "REDACTED") {
@@ -1697,7 +1716,7 @@ func TestJSONLBytes_PrettyPrintedJSON_SecretsStillCaught(t *testing.T) {
 func TestJSONLBytes_SecretsInContentStillCaught(t *testing.T) {
 	t.Parallel()
 	// Path fields should be preserved, but secrets in content should be caught
-	input := `{"file_path":"/tmp/test.go","content":"api_key=` + highEntropySecret + `"}`
+	input := `{"file_path":"/tmp/test.go","content":"api_key=` + recognizedSecret + `"}`
 
 	result := redactedString(t, input)
 
@@ -1707,7 +1726,7 @@ func TestJSONLBytes_SecretsInContentStillCaught(t *testing.T) {
 	}
 
 	// Secret in content should be redacted
-	if strings.Contains(result, highEntropySecret) {
+	if strings.Contains(result, recognizedSecret) {
 		t.Error("secret in content field was not redacted")
 	}
 	if !strings.Contains(result, "REDACTED") {
@@ -1742,7 +1761,7 @@ func TestRedactionIsIdempotent(t *testing.T) {
 		"DB_PASSWORD=hunter2",
 		`conn=Server=db.example.com;User ID=svc;Password="se;cret;here";Encrypt=true`,
 		"jdbc:postgresql://db.example.com:5432/app?user=svc&password=hunter2",
-		"my key is " + highEntropySecret + " ok",
+		"my key is " + recognizedSecret + " ok",
 	}
 	for _, input := range inputs {
 		t.Run(input, func(t *testing.T) {
@@ -1778,12 +1797,12 @@ func TestJSONLBytes_ObjectUnderProtectedKeyIsScanned(t *testing.T) {
 	// ids array it owns, but an object value re-enters normal evaluation:
 	// each field is judged on its own name, so a secret nested under a
 	// compound "*_id" key is still masked.
-	input := `{"credentials_by_id":{"api_key":"` + highEntropySecret + `","session_id":"keep-` + highEntropySecret + `"}}`
+	input := `{"credentials_by_id":{"api_key":"` + recognizedSecret + `","session_id":"` + fakeAddress + `"}}`
 	got := redactedString(t, input)
-	if strings.Contains(got, `"api_key":"`+highEntropySecret+`"`) {
+	if strings.Contains(got, `"api_key":"`+recognizedSecret+`"`) {
 		t.Errorf("secret under a compound id key survived: %s", got)
 	}
-	if !strings.Contains(got, `"session_id":"keep-`+highEntropySecret+`"`) {
+	if !strings.Contains(got, `"session_id":"`+fakeAddress+`"`) {
 		t.Errorf("a genuine nested id field was rewritten: %s", got)
 	}
 }
@@ -1794,9 +1813,9 @@ func TestJSONLBytes_ImageObjectScansSiblingsButKeepsPayload(t *testing.T) {
 	// secret in a sibling field is masked: the skip is scoped to the
 	// payload, not the whole object.
 	const payload = "sk-ant-api03-DIFFERENTvZ9mZ2vL8nQ5rT1wY4bC7dF0gH3jE6"
-	input := `{"type":"image","caption":"` + highEntropySecret + `","source":{"type":"base64","data":"` + payload + `"}}`
+	input := `{"type":"image","caption":"` + recognizedSecret + `","source":{"type":"base64","data":"` + payload + `"}}`
 	got := redactedString(t, input)
-	if strings.Contains(got, highEntropySecret) {
+	if strings.Contains(got, recognizedSecret) {
 		t.Errorf("sibling secret survived the image skip: %s", got)
 	}
 	if !strings.Contains(got, payload) {
@@ -1808,7 +1827,7 @@ func TestJSONLBytes_ImageObjectScansSiblingsButKeepsPayload(t *testing.T) {
 // exemption to "data". A url is an ordinary short string and is the one
 // shape that routinely carries a credential; exempting it too — as this
 // did until 2026-08-26 — let any object naming itself image_url hand a
-// userinfo password or a signed query past all seven layers and out to
+// userinfo password or a signed query past every layer and out to
 // the service unmasked. "type" is free text a model or an MCP tool
 // writes into a recorded body, so that is not a corner.
 func TestJSONLBytes_ImagePayloadSkipDoesNotCoverURL(t *testing.T) {
@@ -1822,7 +1841,7 @@ func TestJSONLBytes_ImagePayloadSkipDoesNotCoverURL(t *testing.T) {
 			in := `{"type":"` + typeName + `","url":"` + signedURL +
 				`","thumbnail_url":"` + userinfoURL + `","data":"` + payload + `"}`
 			got := redactedString(t, in)
-			if strings.Contains(got, "AKIAIOSFODNN7EXAMPLE") || strings.Contains(got, "b4a1c9e77d2f5061") {
+			if strings.Contains(got, "AKIAIOSFODNN7EXAMPLE") {
 				t.Errorf("signed url survived under type %q: %s", typeName, got)
 			}
 			if strings.Contains(got, "hunter2Passw0rd") {
@@ -1844,9 +1863,9 @@ func TestJSONLBytes_ImageLookalikeTypeIsScanned(t *testing.T) {
 	for _, typeName := range []string{"image_metadata", "image_reference", "images", "imagery"} {
 		t.Run(typeName, func(t *testing.T) {
 			t.Parallel()
-			in := `{"type":"` + typeName + `","url":"` + highEntropySecret + `","data":"` + highEntropySecret + `"}`
+			in := `{"type":"` + typeName + `","url":"` + recognizedSecret + `","data":"` + recognizedSecret + `"}`
 			got := redactedString(t, in)
-			if strings.Contains(got, highEntropySecret) {
+			if strings.Contains(got, recognizedSecret) {
 				t.Errorf("secret survived under type %q: %s", typeName, got)
 			}
 		})
@@ -1856,13 +1875,12 @@ func TestJSONLBytes_ImageLookalikeTypeIsScanned(t *testing.T) {
 // TestJSONLBytes_CredentialKeyMasksWholeValue pins the credential-key
 // rule: a key naming its value a password masks the value whole. It used
 // to apply only when nothing else had matched, so a password holding one
-// recognizable high-entropy token kept its remaining plaintext.
+// recognizable token kept its remaining plaintext.
 func TestJSONLBytes_CredentialKeyMasksWholeValue(t *testing.T) {
 	t.Parallel()
-	// The segment before the slash is high-entropy enough for the entropy
-	// layer on its own; "rest" is below the pattern's length floor, so
-	// before the fix the result was "REDACTED/rest".
-	const value = "aB3dEfGh1JkLmN0pQrStUvWxYz2/rest"
+	// The part before the slash is a token of a known format, so before the
+	// fix the result was "REDACTED/rest".
+	const value = recognizedSecret + "/rest"
 	got := redactedString(t, `{"db_password":"`+value+`"}`)
 	if want := `{"db_password":"REDACTED"}`; got != want {
 		t.Errorf("redacted = %s, want %s", got, want)
@@ -1983,9 +2001,8 @@ func TestDatabaseURLPasswordWithPercent(t *testing.T) {
 // *string* holding a JSON document, and the keys inside it are the same
 // keys. The walk therefore enters such a string as a document.
 //
-// The password is deliberately low entropy (2.78, well under the 4.5
-// threshold): a random-looking one is caught by layer 1 and would prove
-// nothing about the rule under test.
+// The password reads as words on purpose: one shaped like a secret is
+// caught by the text rule and would prove nothing about this one.
 func TestJSONLBytes_CredentialKeyInsideAnEmbeddedJSONString(t *testing.T) {
 	t.Parallel()
 	const password = "hunter2hunter"
@@ -2070,9 +2087,7 @@ func TestJSONLBytes_CredentialKeyInTextSpellings(t *testing.T) {
 // TestJSONLBytes_CredentialInArrayIsRedactedToo pins the 2026-09-16
 // fix. An array has no field names, so its elements are walked with an
 // empty key and the key-name credential layer can never reach them. A
-// low-entropy password matches no format layer either — "hunter2hunter"
-// scores about 2.78 bits per character against a 4.5 threshold — so
-// nothing at all recognized the array copy, and a record went out with
+// password matches no format layer either, so nothing at all recognized the array copy, and a record went out with
 // "password":"REDACTED" beside "argv":[...,"hunter2hunter"]. That reads
 // as redacted, which is the worse half: nobody looks at it again.
 func TestJSONLBytes_CredentialInArrayIsRedactedToo(t *testing.T) {
@@ -2107,9 +2122,7 @@ func slackToken(kind, body string) string { return "xo" + "x" + kind + "-" + bod
 
 // TestAWSAccessKeyIDInFreeText covers AWS access key ids captured without a
 // secret access key nearby. betterleaks' rule is composite and needs one
-// within five lines, so an id on its own reaches no other layer: the
-// 16-character base32 body is low-entropy, so the entropy layer misses it
-// as well.
+// within five lines, so an id on its own reaches no other layer.
 func TestAWSAccessKeyIDInFreeText(t *testing.T) {
 	t.Parallel()
 
@@ -2191,8 +2204,7 @@ func TestAWSAccessKeyIDOverRedactionGuards(t *testing.T) {
 // TestSlackTokenRedacted covers the xox<letter>- token family. betterleaks
 // recognizes today's body shapes, but each of its rules pins one; these cases
 // pin that the prefix alone is enough, so a body-shape change cannot reopen
-// the gap. The drifted-shape bodies are low-entropy on purpose, so a pass
-// cannot come from the entropy layer.
+// the gap.
 func TestSlackTokenRedacted(t *testing.T) {
 	t.Parallel()
 

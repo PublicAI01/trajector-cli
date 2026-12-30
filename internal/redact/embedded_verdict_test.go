@@ -9,9 +9,9 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/redact"
 )
 
-// The password is low entropy on purpose: a random-looking one is caught
-// by the entropy layer and would prove nothing about the key verdict
-// reaching an array element across a document boundary.
+// The password reads as words on purpose: one shaped like a secret is
+// masked where a key names it in text, and would prove nothing about the
+// key verdict reaching an array element across a document boundary.
 const embeddedVerdictPassword = "hunter2hunter"
 
 func embeddedVerdictDocument(t testing.TB, v any) string {

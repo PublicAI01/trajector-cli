@@ -549,8 +549,8 @@ func walkStringValues(s string, visit func(path []string, start, end int, value 
 // the pass, and through the same one, so a secret is masked the same
 // way wherever the record carries it. Every other field — the commit
 // and blob identifiers, the counts — is this client's own value or a
-// forty-character identifier, and running an entropy-sensitive pass
-// over those could only damage them.
+// forty-character identifier, and running the pass over those could
+// only damage them.
 //
 // The returned snapshot is redacted as a whole; the caller wraps its
 // serialized bytes with AlreadyRedacted.

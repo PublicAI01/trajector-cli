@@ -60,10 +60,9 @@ import "regexp"
 // letter abuts the prefix (…line1\nsb_secret_…, where the byte before "sb" is
 // the literal 'n') — would slip past. Because these low-entropy secrets are
 // backed up by no other layer, missing them means the raw key reaches the
-// checkpoint blob. Dropping the anchor is redaction-completeness-safe: any
-// high-entropy incidental match would already be caught by the entropy layer,
-// and a mid-word identifier collision (documented above) only ever
-// over-redacts, never under-redacts.
+// checkpoint blob. Dropping the anchor is redaction-completeness-safe: a
+// mid-word identifier collision (documented above) only ever over-redacts,
+// never under-redacts.
 //
 // AWS access key ids (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-identifiers.html):
 // the four assignable prefixes (AKIA long-term user key, ASIA temporary
@@ -73,8 +72,7 @@ import "regexp"
 // aws-secret-access-key, within 5L): it only fires when a secret access
 // key sits within five lines of the id. An id captured alone — in prose, in
 // tool output, in the `aws_access_key_id = ...` line of a credentials file,
-// or as the value of `AWS_ACCESS_KEY_ID=` — never reaches its filter. The
-// body is low-entropy by construction, so the entropy layer misses it too.
+// or as the value of `AWS_ACCESS_KEY_ID=` — never reaches its filter.
 // The older A3T prefix is left out: AWS no longer assigns it, and betterleaks
 // itself marks it as doubtful.
 //
@@ -88,14 +86,23 @@ import "regexp"
 // betterleaks' rule catalog knows, each of which pins one body shape: b (bot
 // and legacy bot), p and e (user, configuration access and configuration
 // refresh), a and r (legacy workspace), o and s (legacy). Their bodies are
-// dash-separated runs of alphanumerics and low-entropy, so a token whose body
+// dash-separated runs of alphanumerics, so a token whose body
 // drifts from the pinned shape reaches no other layer; the prefix alone says
 // the value is a credential, and this layer matches on it. Left out on
 // purpose: app-level tokens (xapp-, a different prefix) and session tokens
 // (xoxc-, xoxd-), whose bodies carry `/`, `+` and `_` and would be truncated
 // by the trailing anchor below; betterleaks covers both standalone.
 //
-// Neither pattern has a leading \b, for the reason given above for the
+// OpenAI and Anthropic keys, and those of the many gateways that copy the
+// spelling: sk- and a body. betterleaks knows the exact lengths the two
+// vendors issue and nothing else. The other two patterns take what its rules
+// leave: a fine-grained GitHub token of a length it does not pin, and a
+// Google API key with no ASCII separator around it, as in a Chinese
+// sentence. tokenStart keeps sk- from matching inside a word such as task-
+// and AIza inside base64, and lets a JSON escape stand before the key: the
+// raw-line fall-back path sees `\n` as a backslash and a letter.
+//
+// The AWS and Slack patterns have no leading \b, for the reason given above for the
 // Supabase prefixes: an id glued to a preceding word character — an
 // underscore-joined name, or the trailing letter of a JSON escape in the
 // raw-line fall-back path — would otherwise slip past, with no other layer
@@ -107,11 +114,16 @@ import "regexp"
 // region, so a pasted list with its separators lost is not left whole.
 // The generic key rule of the pattern layer used to take that run; it is
 // filtered out below medium confidence (see minRuleConfidence).
+const tokenStart = `(?:\b|\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))`
+
 var providerTokenPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`sb_secret_[A-Za-z0-9_-]{20,}`),
 	regexp.MustCompile(`sbp_[a-z0-9_-]{20,}`),
 	regexp.MustCompile(`(?:(?:AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})+\b`),
 	regexp.MustCompile(`xox[abeoprs]-[0-9A-Za-z-]{10,}\b`),
+	regexp.MustCompile(tokenStart + `(sk-[A-Za-z0-9_-]{20,})`),
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{60,}`),
+	regexp.MustCompile(tokenStart + `(AIza[A-Za-z0-9_-]{35})`),
 }
 
 // detectProviderTokens returns tagged regions for every occurrence of a
@@ -121,8 +133,9 @@ var providerTokenPatterns = []*regexp.Regexp{
 func detectProviderTokens(s string) []taggedRegion {
 	var regions []taggedRegion
 	for _, pat := range providerTokenPatterns {
-		for _, loc := range pat.FindAllStringIndex(s, -1) {
-			regions = append(regions, taggedRegion{region: region{loc[0], loc[1]}})
+		for _, loc := range pat.FindAllStringSubmatchIndex(s, -1) {
+			token := loc[len(loc)-2:] // the group, or the match of a pattern without one
+			regions = append(regions, taggedRegion{region: region{token[0], token[1]}})
 		}
 	}
 	return regions

@@ -8,10 +8,6 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/redact"
 )
 
-// Overtly fake: the FAKE segment marks it, the random remainder keeps the
-// entropy above the detection threshold.
-const fakeHighEntropyKey = "sk-ant-api03-FAKE-Jq2XvB9dR4nT6kM1wZ8pL0cY5hG3fS7aQ2eU9iO4tW6rN8mK1jH5gD3bV7xC0zA"
-
 // In an interpreted literal, "\\u2014" is the six characters
 // backslash-u-2-0-1-4 — the JSON escape sequence itself. A literal em dash
 // inside a raw backquoted string is a different byte sequence and exercises
@@ -19,7 +15,7 @@ const fakeHighEntropyKey = "sk-ant-api03-FAKE-Jq2XvB9dR4nT6kM1wZ8pL0cY5hG3fS7aQ2
 var escDash, escHan, escHanUpper = "\\u2014", "\\u4e2d\\u6587", "\\u4E2D"
 
 func TestEscapedUnicodeDoesNotDefeatRedaction(t *testing.T) {
-	secret := fakeHighEntropyKey
+	secret := recognizedSecret
 	cases := []struct {
 		name, raw string
 		// Decoded text that must survive masking: replacing the secret may
@@ -77,7 +73,7 @@ func collectStrings(v any, acc []string) []string {
 }
 
 func TestRedactionPreservesEscapedRunes(t *testing.T) {
-	raw := `{"content":"key ` + fakeHighEntropyKey + ` ` + escDash + ` ` + escHan + ` end","note":"` + escHanUpper + `"}`
+	raw := `{"content":"key ` + recognizedSecret + ` ` + escDash + ` ` + escHan + ` end","note":"` + escHanUpper + `"}`
 
 	out := redactedString(t, raw)
 	var got struct {
@@ -87,7 +83,7 @@ func TestRedactionPreservesEscapedRunes(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("output is not valid JSON: %v (%q)", err, out)
 	}
-	if strings.Contains(got.Content, fakeHighEntropyKey) {
+	if strings.Contains(got.Content, recognizedSecret) {
 		t.Fatalf("credential left unmasked: %q", got.Content)
 	}
 	for _, want := range []string{"—", "中文", "end"} {

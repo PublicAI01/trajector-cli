@@ -36,7 +36,7 @@ func TestBuild_RecordsThatShareHistoryPackAsEachRecordDoesAlone(t *testing.T) {
 	if !bytes.Equal(got, alone) {
 		t.Fatalf("records packed together differ from the same records packed alone (%d vs %d bytes)", len(got), len(alone))
 	}
-	for _, secret := range []string{fakeSecret, fakeDBPassword, "dev@example.com", "pwd123"} {
+	for _, secret := range []string{fakeSecret, fakeDBPassword, "dev@company.org", "pwd123"} {
 		if bytes.Contains(got, []byte(secret)) {
 			t.Errorf("%q went out unmasked", secret)
 		}
@@ -97,7 +97,7 @@ func historyMessage(random *rand.Rand, k, messageBytes int) any {
 	case 0:
 		return map[string]any{"role": "user", "content": []any{map[string]any{
 			"type": "text",
-			"text": text + " Use api_key=" + fakeSecret + " and write to dev@example.com.",
+			"text": text + " Use api_key=" + fakeSecret + " and write to dev@company.org.",
 		}}}
 	case 1:
 		return map[string]any{"role": "assistant", "content": []any{map[string]any{

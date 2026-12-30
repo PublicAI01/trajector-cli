@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"regexp"
 	"slices"
 	"sort"
@@ -23,14 +22,9 @@ import (
 	"github.com/betterleaks/betterleaks/detect"
 )
 
-// secretPattern matches high-entropy strings that may be secrets.
-// Note: / is excluded to prevent matching entire file paths as single tokens.
-// Base64 and JWT tokens are still caught via high-entropy segments between slashes.
-var secretPattern = regexp.MustCompile(`[A-Za-z0-9+_=-]{10,}`)
-
 // credentialedURIPattern matches URLs that embed userinfo with a password, such
-// as postgres://user:pass@host/db or redis://:pass@host/0. These often have
-// moderate entropy and are not reliably covered by vendor-specific scanners.
+// as postgres://user:pass@host/db or redis://:pass@host/0. Vendor-specific
+// scanners do not reliably cover these.
 //
 // The userinfo classes exclude `/` on purpose: without that, the path of an
 // ordinary URL that happens to contain `@` (https://host:443/@scope/pkg) reads
@@ -42,7 +36,7 @@ var credentialedURIPattern = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]{1,31}://
 // password class cannot: a password containing `/`, `?` or `#`. Generated
 // passwords are routinely base64, so `/` in a DATABASE_URL is common, and
 // until 2026-09-04 `postgres://svc:kQ8vTn2/Xw9pLm4Za@db/appdb` survived every
-// layer in the clear — layer 4 could not cross the `/`, and layer 5's gate
+// layer in the clear — layer 3 could not cross the `/`, and layer 4's gate
 // only recognized a literal `password=` in the query string.
 //
 // Relaxing the class is safe only against a closed scheme list. Those schemes
@@ -112,33 +106,6 @@ var (
 	credentialJSONKeyRegex  = regexp.MustCompile(`^(?:[a-z0-9_]*_)?` + dbPasswordKeyShape + `$`)
 	genericPasswordKeyRegex = regexp.MustCompile(`(?i)^(?:password|passwd|pwd)$`)
 )
-
-// entropyThreshold is the minimum Shannon entropy for a string to be considered
-// a secret. 4.5 was chosen through trial and error: high enough to avoid false
-// positives on common words and identifiers, low enough to catch typical API keys
-// and tokens which tend to have entropy well above 5.0.
-const entropyThreshold = 4.5
-
-// toolUseIDPattern is the whole shape of a Claude Code tool-use id:
-// "toolu_01" and 22 base62 characters, 30 bytes in all. Such an id scores
-// above entropyThreshold, and in free text (a task notification's
-// <tool-use-id>, prose that cites one) no "*id" key protects it, so the
-// entropy layer would mask it and cut the link between a notification
-// and the call it reports on. No credential format is known to take
-// this shape, so it is the id itself that the layer would be masking.
-//
-// The match must be the id and nothing more. secretPattern's class takes
-// `_` and `-`, so a secret written straight after an id forms one longer
-// match, and that match still has to face the entropy check; a prefix
-// rule would wave it through.
-var toolUseIDPattern = regexp.MustCompile(`^toolu_01[A-Za-z0-9]{22}$`)
-
-// isToolUseID reports whether an entropy-layer match is exactly one
-// tool-use id. It exempts the match from the entropy layer alone; every
-// other layer still scans it.
-func isToolUseID(match string) bool {
-	return len(match) == 30 && toolUseIDPattern.MatchString(match)
-}
 
 // redactedPlaceholder is the replacement text used for redacted secrets.
 const redactedPlaceholder = "REDACTED"
@@ -227,9 +194,9 @@ var (
 // and username rules when no nearby context marks the value as a
 // credential: they match ordinary settings, placeholders and URL query
 // values, and an unquoted password match runs on past `&` to the end of
-// the URL. A keyed value too short for the entropy layer, such as
-// `api_key: ` followed by 20 hex characters, is then no longer masked by
-// this layer; layer 6 masks it instead (see credentials.go).
+// the URL. A keyed value of no known format, such as `api_key: ` followed
+// by 20 hex characters, is then not masked by this layer; layer 5 masks it
+// instead (see credentials.go).
 const minRuleConfidence = "medium"
 
 func newDefaultDetector() (*detect.Detector, error) {
@@ -266,26 +233,20 @@ type region struct{ start, end int }
 
 // taggedRegion extends region with a label for typed replacement tokens.
 // Empty label = secret (produces "REDACTED"). Non-empty = PII (produces "[REDACTED_<LABEL>]").
-//
-// fullScanOnly marks a region that only a full scan finds: one from the
-// entropy layer (1) or the PII layer (7). It selects regions and never
-// reaches the replacement token.
 type taggedRegion struct {
 	region
 
-	label        string
-	fullScanOnly bool
+	label string
 }
 
 type jsonReplacement struct {
 	key      string
 	original string
-	// redacted is the value with every layer applied; deterministic is
-	// the value with the entropy layer suppressed, for a field whose
-	// observed value must survive that layer. Either may equal original,
-	// meaning that policy leaves the value alone.
-	redacted      string
-	deterministic string
+	// redacted is the value with every layer applied; secretsOnly is the
+	// value without the PII layer, for a field that keeps its PII. Either
+	// may equal original, meaning that policy leaves the value alone.
+	redacted    string
+	secretsOnly string
 	// elementOnly marks a verdict that applies only to a token with no
 	// owning key — an array element. It carries a value-level judgement
 	// that could not have been reached from the token itself, so it must
@@ -307,99 +268,45 @@ var connectionStringRules = []connectionStringRule{
 }
 
 // redactString replaces secrets and PII in s using layered detection:
-//  1. Entropy-based: high-entropy alphanumeric sequences (threshold 4.5)
-//  2. Pattern-based: betterleaks regex rules (260+ known secret formats)
-//  3. Provider token prefixes: deterministic prefix rules for credential
+//  1. Pattern-based: betterleaks regex rules (260+ known secret formats)
+//  2. Provider token prefixes: deterministic prefix rules for credential
 //     formats betterleaks misses in isolation (e.g. Supabase sb_secret_)
-//  4. Credentialed URIs: URLs containing userinfo passwords
-//  5. Database connection strings: JDBC, keyword DSNs, and semicolon strings
-//  6. Credentials named by their surroundings: DB_PASSWORD=..., a key
+//  3. Credentialed URIs: URLs containing userinfo passwords
+//  4. Database connection strings: JDBC, keyword DSNs, and semicolon strings
+//  5. Credentials named by their surroundings: DB_PASSWORD=..., a key
 //     that names a secret over a value shaped like one, a password
 //     beside a login target (see credentials.go)
-//  7. PII detection: email and phone patterns (on by default)
+//  6. PII detection: email and phone patterns (on by default)
 //
-// A string is redacted if ANY method flags it.
+// A string is redacted if ANY method flags it. Randomness alone flags
+// nothing: hashes, ids, base64 and sealed content are random too, and
+// masking them destroys what the record observed.
 func redactString(s string) string {
 	return applyRegions(s, detectAllLayers(s))
 }
 
-// redactReadings returns both readings of s from one scan of all seven
-// layers. redacted is redactString(s). deterministic masks only what
-// layers 2-6 recognize: a credential named by its own format or by what
-// surrounds it, never a value judged random on its own.
-//
-// The deterministic reading exists for the protected fields of
-// jsonFieldPolicy. The entropy layer is the only layer those fields ever
-// needed protection from — a message id or a thinking signature is
-// high-entropy by nature — and suppressing the rest along with it meant a
-// credential parked under any key ending in "id" went out past all seven
-// layers. The split is clean against real values: observed ids trigger no
-// layer 2-6 rule at all. PII stays out because a protected field keeping
-// its PII is a standing decision of its own
-// (TestPII_JSONLSkippedFieldWithEmail). 2026-08-31.
-//
-// Layers 2-6 do not read full, so the regions of a full scan without its
-// fullScanOnly regions are the regions of detectLayers(s, false), and
-// both readings are byte for byte the readings of two separate scans.
-func redactReadings(s string) (redacted, deterministic string) {
-	regions := detectLayers(s, true)
-	// applyRegions sorts its argument in place, so the deterministic
-	// regions are a filtered copy.
-	formatOnly := slices.DeleteFunc(slices.Clone(regions), func(r taggedRegion) bool { return r.fullScanOnly })
-	return applyRegions(s, regions), applyRegions(s, formatOnly)
-}
-
-// detectAllLayers runs the seven always-on/opt-in regex-based redaction
-// layers and returns their tagged regions.
-func detectAllLayers(s string) []taggedRegion { return detectLayers(s, true) }
-
-// entropyCandidates yields the spans layer 1 would judge, and none at all
-// when this is not a full scan — the one layer a protected field opts out
-// of. See redactReadings.
-func entropyCandidates(s string, full bool) [][]int {
-	if !full {
-		return nil
+// redactReadings returns both readings of s from one scan. redacted is
+// redactString(s). secretsOnly masks what layers 1-5 recognize and keeps
+// PII, for the protected fields of jsonFieldPolicy.
+func redactReadings(s string) (redacted, secretsOnly string) {
+	secrets := detectSecrets(s)
+	pii := detectPII(getPIIPatterns(), s)
+	// applyRegions sorts its argument in place.
+	secretsOnly = applyRegions(s, slices.Clone(secrets))
+	if len(pii) == 0 {
+		return secretsOnly, secretsOnly
 	}
-	return secretPattern.FindAllStringIndex(s, -1)
+	return applyRegions(s, slices.Concat(secrets, pii)), secretsOnly
 }
 
-// detectLayers runs the redaction layers over s. full selects whether the
-// two layers that judge by something other than credential format take
-// part: the entropy layer (1) and the PII layer (7). Their regions are
-// marked fullScanOnly; the other layers do not read full.
-func detectLayers(s string, full bool) []taggedRegion {
+func detectAllLayers(s string) []taggedRegion {
+	return slices.Concat(detectSecrets(s), detectPII(getPIIPatterns(), s))
+}
+
+// detectSecrets runs layers 1-5 over s.
+func detectSecrets(s string) []taggedRegion {
 	var regions []taggedRegion
 
-	// 1. Entropy-based detection (secrets — full scans only; see
-	// jsonFieldPolicy for the fields that opt out of this layer).
-	for _, loc := range entropyCandidates(s, full) {
-		start, end := loc[0], loc[1]
-
-		// Don't consume characters that are part of JSON/string escape sequences.
-		// Example: in "controller.go\nmodel.go", the regex could match "nmodel"
-		// (consuming the 'n' from '\n'), and after replacement the '\' would be
-		// followed by 'R' from "REDACTED", creating invalid escape '\R'.
-		// Only skip for known JSON escape letters to avoid trimming real secrets
-		// that happen to follow a literal backslash in decoded content.
-		if start > 0 && s[start-1] == '\\' {
-			switch s[start] {
-			case 'n', 't', 'r', 'b', 'f', 'u', '"', '\\', '/':
-				start++
-				if end-start < 10 {
-					continue
-				}
-			}
-		}
-
-		if isToolUseID(s[start:end]) {
-			continue
-		}
-		if shannonEntropy(s[start:end]) > entropyThreshold {
-			regions = append(regions, taggedRegion{region: region{start, end}, fullScanOnly: true})
-		}
-	}
-
-	// 2. Pattern-based detection via betterleaks (secrets — always on).
 	if d := getDetector(); d != nil {
 		for _, f := range d.DetectString(s) {
 			if f.Secret == "" {
@@ -418,12 +325,8 @@ func detectLayers(s string, full bool) []taggedRegion {
 		}
 	}
 
-	// 3. Provider-specific deterministic token prefixes (secrets — always on).
-	// Catches low-entropy credential formats (e.g. Supabase sb_secret_) that
-	// the entropy and betterleaks layers miss when captured in isolation.
 	regions = append(regions, detectProviderTokens(s)...)
 
-	// 4. Credentialed URIs (secrets — always on).
 	for _, loc := range credentialedURIPattern.FindAllStringIndex(s, -1) {
 		regions = append(regions, taggedRegion{region: region{loc[0], loc[1]}})
 	}
@@ -431,23 +334,11 @@ func detectLayers(s string, full bool) []taggedRegion {
 		regions = append(regions, taggedRegion{region: region{loc[0], loc[1]}})
 	}
 
-	// 5. Database and connection-string detection (secrets — always on).
 	regions = append(regions, detectConnectionStrings(s)...)
 
-	// 6. Credentials named by their surroundings (secrets — always on).
 	regions = append(regions, detectCredentialValues(s)...)
 	regions = append(regions, detectKeyedCredentials(s)...)
 	regions = append(regions, detectLoginPasswords(s)...)
-
-	// 7. PII detection (on by default, and only on a full scan: a
-	// protected field keeping its PII is a standing decision of its own,
-	// see redactReadings).
-	if full {
-		for _, r := range detectPII(getPIIPatterns(), s) {
-			r.fullScanOnly = true
-			regions = append(regions, r)
-		}
-	}
 
 	return regions
 }
@@ -802,9 +693,9 @@ func requireDetector() error {
 //
 // For multi-line JSON content (e.g., pretty-printed single JSON objects like
 // OpenCode export), the function first attempts to parse the entire content as
-// a single JSON value. This ensures field-aware redaction (which skips ID fields)
-// is used instead of falling back to entropy-based detection on raw text lines,
-// which would corrupt high-entropy identifiers.
+// a single JSON value. This ensures field-aware redaction is used instead of
+// falling back to the scan of raw text lines, which knows no fields and would
+// rewrite signatures.
 //
 // A document or line that names a key twice in one object is scanned as
 // raw text instead, like a line that does not parse; see
@@ -986,8 +877,8 @@ func applyJSONReplacements(s string, repls []jsonReplacement, keep region) (stri
 	// container policy, which does reach into nested objects. So an object
 	// inside an array owned by a protected key inherited that key's policy
 	// after all — under a *signature key (policyVerbatim) every field of
-	// every such object went out past all seven layers, and under an
-	// *id/*ids/path key past the entropy and PII layers, while the same
+	// every such object went out past every layer, and under an
+	// *id/*ids/path key past the PII layer, while the same
 	// object written as the key's direct value was masked normally. The
 	// shape is not exotic: a recorded request body carries tool schemas and
 	// tool_use inputs whose keys third-party tools choose, so
@@ -1084,15 +975,15 @@ func applyJSONReplacements(s string, repls []jsonReplacement, keep region) (stri
 // leaves the value alone. Absent rather than equal-to-the-original, so
 // the lookup itself answers found/not-found.
 type encodedReplacement struct {
-	full          string
-	deterministic string
+	full        string
+	secretsOnly string
 }
 
 // forPolicy picks the reading a field under policy gets. policyVerbatim
 // never reaches here: applyJSONReplacements looks nothing up under it.
 func (e encodedReplacement) forPolicy(policy fieldPolicy) (string, bool) {
-	if policy == policyDeterministic {
-		return e.deterministic, e.deterministic != ""
+	if policy == policySecretsOnly {
+		return e.secretsOnly, e.secretsOnly != ""
 	}
 	return e.full, e.full != ""
 }
@@ -1105,8 +996,8 @@ func encodeReplacement(r jsonReplacement) (encodedReplacement, error) {
 			return encodedReplacement{}, err
 		}
 	}
-	if r.deterministic != r.original {
-		if enc.deterministic, err = encodeReplacementReading(r.deterministic); err != nil {
+	if r.secretsOnly != r.original {
+		if enc.secretsOnly, err = encodeReplacementReading(r.secretsOnly); err != nil {
 			return encodedReplacement{}, err
 		}
 	}
@@ -1267,7 +1158,7 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 	// {"db":{"password":"hunter2hunter",…}} and in
 	// {"argv":[…,"hunter2hunter"]} was masked in the first place and
 	// shipped verbatim in the second, since a low-entropy password
-	// matches no format layer and sits far under the entropy threshold.
+	// matches no format layer.
 	// A record that reads as redacted while still carrying the credential
 	// is the worse of the two failures — nobody looks at it again.
 	//
@@ -1304,8 +1195,8 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 	// record files one reading of one value under the key it was seen
 	// with. Every collection point goes through here so the dedup rule
 	// below is stated once.
-	record := func(key, val, redacted, deterministic string, credential bool) {
-		if redacted == val && deterministic == val {
+	record := func(key, val, redacted, secretsOnly string, credential bool) {
+		if redacted == val && secretsOnly == val {
 			return
 		}
 		seenKey := key + "\x00" + val
@@ -1325,16 +1216,16 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 			// reading wins, whichever occurrence arrived first.
 			if credential {
 				repls[idx].redacted = redactedPlaceholder
-				repls[idx].deterministic = redactedPlaceholder
+				repls[idx].secretsOnly = redactedPlaceholder
 			}
 			return
 		}
 		seen[seenKey] = len(repls)
 		repls = append(repls, jsonReplacement{
-			key:           key,
-			original:      val,
-			redacted:      redacted,
-			deterministic: deterministic,
+			key:         key,
+			original:    val,
+			redacted:    redacted,
+			secretsOnly: secretsOnly,
 		})
 	}
 	var walk func(key string, credentialContext bool, v any)
@@ -1362,19 +1253,19 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 			// this one, knows which a given occurrence gets: the same value
 			// can sit in a protected field and an ordinary one at once.
 			r := memo.readings(val)
-			redacted, deterministic := r.redacted, r.deterministic
+			redacted, secretsOnly := r.redacted, r.secretsOnly
 			// The key itself says this value is a password, so the whole
 			// value goes — never just the parts the pattern layers caught.
 			// Until 2026-08-14 this ran only when redactString had changed
 			// nothing, which inverted the guarantee: a password holding one
 			// recognizable token kept the rest of itself in the clear,
 			// while one nothing recognized was masked entirely. It is a
-			// key-name verdict, not an entropy one, so it holds under both.
+			// key-name verdict, so it holds under both.
 			credentialKey := isCredentialJSONValue(key, val, credentialContext)
 			if credentialKey {
-				redacted, deterministic = redactedPlaceholder, redactedPlaceholder
+				redacted, secretsOnly = redactedPlaceholder, redactedPlaceholder
 			}
-			record(key, val, redacted, deterministic, credentialKey)
+			record(key, val, redacted, secretsOnly, credentialKey)
 			if credentialKey && key != "" {
 				credential(val)
 			}
@@ -1401,7 +1292,7 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 		}
 		seenKey := d.key + "\x00" + d.value
 		idx, recorded := seen[seenKey]
-		if recorded && repls[idx].redacted == redactedPlaceholder && repls[idx].deterministic == redactedPlaceholder {
+		if recorded && repls[idx].redacted == redactedPlaceholder && repls[idx].secretsOnly == redactedPlaceholder {
 			continue
 		}
 		document, ok := embeddedJSONDocument(d.value)
@@ -1412,26 +1303,26 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 		if err != nil || masked == d.value {
 			continue
 		}
-		redacted, deterministic := redactReadings(masked)
+		redacted, secretsOnly := redactReadings(masked)
 		if recorded {
-			repls[idx].redacted, repls[idx].deterministic = redacted, deterministic
+			repls[idx].redacted, repls[idx].secretsOnly = redacted, secretsOnly
 			continue
 		}
 		seen[seenKey] = len(repls)
 		repls = append(repls, jsonReplacement{
-			key:           d.key,
-			original:      d.value,
-			redacted:      redacted,
-			deterministic: deterministic,
+			key:         d.key,
+			original:    d.value,
+			redacted:    redacted,
+			secretsOnly: secretsOnly,
 		})
 	}
 
 	for val := range credentials {
 		repls = append(repls, jsonReplacement{
-			original:      val,
-			redacted:      redactedPlaceholder,
-			deterministic: redactedPlaceholder,
-			elementOnly:   true,
+			original:    val,
+			redacted:    redactedPlaceholder,
+			secretsOnly: redactedPlaceholder,
+			elementOnly: true,
 		})
 	}
 	return repls, credentials
@@ -1496,9 +1387,9 @@ type valueMemo map[string]valueReadings
 // values a key inside that document named a credential, nil when there
 // are none.
 type valueReadings struct {
-	redacted, deterministic string
-	document                bool
-	credentials             map[string]bool
+	redacted, secretsOnly string
+	document              bool
+	credentials           map[string]bool
 }
 
 // readings returns the readings of val, and scans val only when the memo
@@ -1531,7 +1422,7 @@ func (m valueMemo) readings(val string) valueReadings {
 			r.credentials = credentials
 		}
 	}
-	r.redacted, r.deterministic = redactReadings(text)
+	r.redacted, r.secretsOnly = redactReadings(text)
 	if m != nil {
 		m[val] = r
 	}
@@ -1545,12 +1436,10 @@ type fieldPolicy int
 
 const (
 	// policyScan applies every layer; the default for any key not named
-	// below. policyDeterministic suppresses the entropy layer and keeps
-	// the rest, so an observed value survives looking random while a
-	// credential named by its own format is still masked. policyVerbatim
-	// rewrites nothing at all.
+	// below. policySecretsOnly suppresses the PII layer and keeps the
+	// rest. policyVerbatim rewrites nothing at all.
 	policyScan fieldPolicy = iota
-	policyDeterministic
+	policySecretsOnly
 	policyVerbatim
 )
 
@@ -1565,19 +1454,15 @@ func stricter(a, b fieldPolicy) fieldPolicy {
 
 // jsonFieldPolicy classifies a JSON key.
 //
-// Protection here means protection from the entropy layer, which is the
-// whole of what these keys ever needed: their values are high-entropy by
-// nature, so layer 1 would mask them and corrupt an observed fact. Until
-// 2026-08-31 it was all-or-nothing and suppressed the format layers too,
-// which turned a naming coincidence into a hole: "id" is a suffix an
+// An id or a path keeps its PII: it links records, and a masked one links
+// nothing. It is protected from nothing else. "id" is a suffix an
 // enormous number of keys carry, and a credential under one of them —
 // aws_access_key_id, a connection string under connection_id, a token in
-// an *_ids array — went out in the clear past all seven layers.
+// an *_ids array — must still be masked.
 //
-// Signatures stay verbatim rather than dropping to deterministic: they
-// are long enough that a format rule could collide with one by chance,
-// and no signature is a credential worth masking, so relaxing them would
-// buy nothing against a real if small risk.
+// Signatures stay verbatim: they are long enough that a format rule could
+// collide with one by chance, and no signature is a credential worth
+// masking.
 func jsonFieldPolicy(key string) fieldPolicy {
 	lower := strings.ToLower(key)
 
@@ -1591,17 +1476,15 @@ func jsonFieldPolicy(key string) fieldPolicy {
 
 	// ID fields: message, tool-use, request, and session identities.
 	if strings.HasSuffix(lower, "id") || strings.HasSuffix(lower, "ids") {
-		return policyDeterministic
+		return policySecretsOnly
 	}
 
 	// Common path and directory fields from agent session records. These
-	// appear frequently in tool calls and are structural, not secrets.
-	// A git branch name is structural in the same way, and one that
-	// carries a commit hash or a ticket id reads as random to the
-	// entropy layer.
+	// appear frequently in tool calls and are structural, and so is a git
+	// branch name.
 	switch lower {
 	case "filepath", "file_path", "cwd", "root", "directory", "dir", "path", "gitbranch":
-		return policyDeterministic
+		return policySecretsOnly
 	}
 
 	return policyScan
@@ -1618,12 +1501,12 @@ func jsonFieldPolicy(key string) fieldPolicy {
 // a credential — userinfo (https://user:pass@host/x.png) or a signed
 // query (?X-Amz-Credential=…&X-Amz-Signature=…). Because "type" is free
 // text a model or an MCP tool writes into a recorded body, any tool
-// result naming itself image_url handed such a url past all seven
-// detection layers and out to the service unmasked.
+// result naming itself image_url handed such a url past every
+// detection layer and out to the service unmasked.
 //
 // The type is matched exactly. It was a prefix match on "image" until
 // 2026-08-14, but "type" is free text, so anything calling itself
-// image_metadata carried its url and data past all seven layers.
+// image_metadata carried its url and data past every layer.
 func shouldSkipJSONLObject(obj map[string]any) bool {
 	t, ok := obj["type"].(string)
 	if !ok {
@@ -1634,26 +1517,6 @@ func shouldSkipJSONLObject(obj map[string]any) bool {
 		return true
 	}
 	return false
-}
-
-func shannonEntropy(s string) float64 {
-	if len(s) == 0 {
-		return 0
-	}
-	var freq [256]int
-	for i := range len(s) {
-		freq[s[i]]++
-	}
-	length := float64(len(s))
-	var entropy float64
-	for _, count := range freq {
-		if count == 0 {
-			continue
-		}
-		p := float64(count) / length
-		entropy -= p * math.Log2(p)
-	}
-	return entropy
 }
 
 // jsonEncodeString returns the JSON encoding of s without HTML escaping.

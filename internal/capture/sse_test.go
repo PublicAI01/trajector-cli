@@ -82,8 +82,8 @@ func TestAssembleEquivalentNonStreamingObject(t *testing.T) {
 			// whole fragment stream is the one empty input_json_delta every
 			// tool input opens with. That is the absence of fragments, not
 			// malformed JSON: parsing it failed the entire assembly and
-			// degraded the exchange to raw stream text, where the entropy
-			// layer then masked the signatures and ids the record must keep
+			// degraded the exchange to raw stream text, where redaction
+			// no longer sees the signatures and ids as fields to keep
 			// verbatim. 2026-08-26.
 			name: "tool use whose only input fragment is empty keeps starting input",
 			stream: ev("message_start", `{"type":"message_start","message":{"id":"msg_024","type":"message","role":"assistant","model":"claude-fable-5","content":[],"usage":{"input_tokens":5,"output_tokens":1}}}`) +
@@ -145,7 +145,7 @@ func TestAssembleKeepsLargeNumbersAsSourceLiterals(t *testing.T) {
 // `retry:` are standard SSE; treating them as unrecognized degraded the
 // record to raw stream text, and a degraded record is a single JSON
 // string, so the signature below — observed truth that must survive
-// verbatim — would be masked by the entropy layer instead.
+// verbatim — would be scanned as text instead.
 func TestAssembleSkipsUnmodelledSSEFields(t *testing.T) {
 	stream := "event: message_start\nid: 1\ndata: " +
 		`{"type":"message_start","message":{"id":"msg_040","type":"message","role":"assistant","model":"claude-fable-5","content":[],"usage":{"input_tokens":3,"output_tokens":1}}}` + "\n\n" +

@@ -7,9 +7,7 @@ import (
 )
 
 // The fixtures below are assembled from fragments so that no complete
-// credential-shaped literal appears in source. Each stays under the
-// entropy layer's threshold, so a case passes only if the rule under
-// test fires.
+// credential-shaped literal appears in source.
 var (
 	fakeHex20      = strings.Join([]string{"3f9a", "c07e", "5b21", "d8e6", "4a90"}, "")
 	fakeHex32      = strings.Join([]string{"9c2e", "07fa", "b513", "d864", "9c2e", "07fa", "a1b3", "c5d7"}, "")

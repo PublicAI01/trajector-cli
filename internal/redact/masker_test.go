@@ -10,13 +10,13 @@ import (
 
 func TestMasker_RecordsThatShareValuesMaskAsEachRecordDoesWithoutAMemo(t *testing.T) {
 	t.Parallel()
-	history := strings.Repeat("the agent read the config and ran the tests ", 40) + "api_key=" + highEntropySecret
+	history := strings.Repeat("the agent read the config and ran the tests ", 40) + "api_key=" + recognizedSecret
 	document := `{"database":{"host":"db.internal.example.com","user":"app","password":"hunter2hunter"},"notes":"` + history + `"}`
 	records := []any{
 		map[string]any{"messages": []any{history}, "input": map[string]any{"db_password": "hunter2hunter"}},
-		map[string]any{"messages": []any{history, document}, "note": "hunter2hunter", "id": highEntropySecret},
-		map[string]any{"messages": []any{history, document, "write to dev@example.com"}, "text": highEntropySecret, "args": []any{"hunter2hunter"}},
-		map[string]any{"messages": []any{history, document, "write to dev@example.com"}, "tool_use_id": "dev@example.com", "password": highEntropySecret},
+		map[string]any{"messages": []any{history, document}, "note": "hunter2hunter", "id": recognizedSecret},
+		map[string]any{"messages": []any{history, document, "write to dev@company.org"}, "text": recognizedSecret, "args": []any{"hunter2hunter"}},
+		map[string]any{"messages": []any{history, document, "write to dev@company.org"}, "tool_use_id": "dev@company.org", "password": recognizedSecret},
 	}
 	var lines []string
 	for line := range strings.SplitSeq(string(generateBenchmarkJSONL(t, 60)), "\n") {

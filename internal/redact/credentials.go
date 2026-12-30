@@ -11,10 +11,9 @@ import (
 // This file recognizes a credential by what surrounds it rather than by
 // its own format: a key that names a secret, a password beside a host
 // someone logs in to, a password handed to a login tool. The format
-// layers cannot see these. A 20-character hex API key or a 16-character
-// password sits under the entropy threshold, and the generic key and
-// password rules of the pattern layer are filtered out below medium
-// confidence (see minRuleConfidence).
+// layers cannot see these: a hex API key or a generated password has no
+// format, and the generic key and password rules of the pattern layer are
+// filtered out below medium confidence (see minRuleConfidence).
 //
 // Every judgement is stated once, as data in this file: which keys name
 // a secret, what a secret value looks like, how far a host may sit from
@@ -81,10 +80,9 @@ var loginOnlyPasswordWords = []string{"pass"}
 // be letters that are not spelled as words (wordCasedPattern). The value
 // as a whole must reach opaqueMinEntropy bits per byte.
 //
-// The entropy floor is low on purpose: the entropy layer already takes
-// anything above 4.5, and a random 16-byte value cannot reach 4.5 at all
-// (log2 16 = 4). What the floor rejects is repetition, as in
-// hunter2hunter (2.8).
+// The entropy floor is low on purpose: a random 16-byte value cannot pass
+// 4 (log2 16). What the floor rejects is repetition, as in hunter2hunter
+// (2.8).
 const (
 	opaqueMinLength  = 8
 	opaqueMinEntropy = 3.0

@@ -83,7 +83,8 @@ var (
 
 // emailAllowPatterns are email patterns that should NOT be treated as PII.
 // These appear frequently in coding sessions (git authors, bot accounts)
-// and are public metadata rather than private information.
+// and are public metadata rather than private information. Domains that
+// no one can receive mail at are in reservedEmailDomains.
 // Entries starting with "@" match the email suffix; entries ending with "@"
 // match the email prefix. All comparisons are case-insensitive.
 var emailAllowPatterns = []string{
@@ -93,9 +94,30 @@ var emailAllowPatterns = []string{
 	"@noreply.github.com",       // GitHub noreply
 }
 
-// isAllowlistedEmail returns true if the email matches a known non-sensitive pattern.
+// reservedEmailDomains are set aside for documentation and tests, each
+// with every name under it. Masking an address there hides no one.
+var reservedEmailDomains = []string{
+	"example.com", "example.org", "example.net", "localhost",
+	"test", "example", "invalid",
+}
+
+// scaledImageDomain is what follows the @ in the file name of an image
+// drawn for a denser screen, as in Icon@2x.png.
+var scaledImageDomain = regexp.MustCompile(`^[0-9]+x\.(?:png|jpe?g|gif|webp|svg|pdf)$`)
+
+// isAllowlistedEmail returns true if the email matches a known
+// non-sensitive pattern, or is a file name.
 func isAllowlistedEmail(email string) bool {
 	lower := strings.ToLower(email)
+	_, domain, _ := strings.Cut(lower, "@")
+	if scaledImageDomain.MatchString(domain) {
+		return true
+	}
+	for _, reserved := range reservedEmailDomains {
+		if domain == reserved || strings.HasSuffix(domain, "."+reserved) {
+			return true
+		}
+	}
 	for _, pattern := range emailAllowPatterns {
 		lp := strings.ToLower(pattern)
 		switch {

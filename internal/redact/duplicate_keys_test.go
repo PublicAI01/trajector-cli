@@ -12,10 +12,6 @@ import (
 	"github.com/PublicAI01/trajector-cli/internal/redact"
 )
 
-// shadowedSecret is random enough for the entropy layer and matches no
-// format rule, so only a scan that sees it can mask it.
-const shadowedSecret = "Zp3Hq8Ws2Kd6Nj0Vb7GmXk9mQ2vL8nR5tW"
-
 // shadowedAWSKeyID is an AWS access key id, which the format layers mask
 // wherever they see it.
 const shadowedAWSKeyID = "AKIA" + "YRWQG5EJLPZLBYNP"
@@ -31,12 +27,12 @@ func TestJSONLBytes_MasksValueShadowedByDuplicateKey(t *testing.T) {
 		doc    string
 		secret string
 	}{
-		{"top level", `{"type":"user","content":"token ` + shadowedSecret + `","content":"hello"}`, shadowedSecret},
+		{"top level", `{"type":"user","content":"token ` + recognizedSecret + `","content":"hello"}`, recognizedSecret},
 		{"aws key id", `{"a":"` + shadowedAWSKeyID + `","a":"x"}`, shadowedAWSKeyID},
-		{"nested object", `{"m":{"text":"` + shadowedSecret + `","text":"ok"}}`, shadowedSecret},
-		{"object in an array", `{"outer":[{"k":"` + shadowedSecret + `","k":"ok"}],"n":1}`, shadowedSecret},
-		{"key spelled with an escape", `{"text":"` + shadowedSecret + `","t\u0065xt":"ok"}`, shadowedSecret},
-		{"pretty printed", "{\n  \"text\": \"" + shadowedSecret + "\",\n  \"text\": \"ok\"\n}", shadowedSecret},
+		{"nested object", `{"m":{"text":"` + recognizedSecret + `","text":"ok"}}`, recognizedSecret},
+		{"object in an array", `{"outer":[{"k":"` + recognizedSecret + `","k":"ok"}],"n":1}`, recognizedSecret},
+		{"key spelled with an escape", `{"text":"` + recognizedSecret + `","t\u0065xt":"ok"}`, recognizedSecret},
+		{"pretty printed", "{\n  \"text\": \"" + recognizedSecret + "\",\n  \"text\": \"ok\"\n}", recognizedSecret},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -58,7 +54,7 @@ func TestJSONLBytes_MasksValueShadowedByDuplicateKey(t *testing.T) {
 // a key named again must be found on either side of that move.
 func TestJSONLBytes_MasksValueShadowedByDuplicateKeyInAWideObject(t *testing.T) {
 	t.Parallel()
-	fields := []string{`"k0":"` + shadowedSecret + `"`}
+	fields := []string{`"k0":"` + recognizedSecret + `"`}
 	for i := 1; i < 25; i++ {
 		fields = append(fields, fmt.Sprintf(`"k%d":"filler %d"`, i, i))
 	}
@@ -71,8 +67,8 @@ func TestJSONLBytes_MasksValueShadowedByDuplicateKeyInAWideObject(t *testing.T) 
 		if !redact.HasDuplicateJSONKeys(doc) {
 			t.Errorf("%s named twice: not reported", dup)
 		}
-		if got := redactedString(t, doc); strings.Contains(got, shadowedSecret) {
-			t.Errorf("%s named twice: %q went out unmasked: %s", dup, shadowedSecret, got)
+		if got := redactedString(t, doc); strings.Contains(got, recognizedSecret) {
+			t.Errorf("%s named twice: %q went out unmasked: %s", dup, recognizedSecret, got)
 		}
 	}
 }
