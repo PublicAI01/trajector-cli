@@ -83,6 +83,37 @@ func TestJSONLBytes_MasksDuplicateKeyInsideAStringValue(t *testing.T) {
 	}
 }
 
+func TestJSONLBytes_MasksEveryCopyOfARepeatedKeyInsideAnEmbeddedDocument(t *testing.T) {
+	t.Parallel()
+	escaped := func(value string) string { return fmt.Sprintf(`\u%04x`, value[0]) + value[1:] }
+	tests := []struct {
+		name     string
+		document string
+		secret   string
+	}{
+		{"value of a known format", `{"a":"` + escaped(shadowedAWSKeyID) + `","a":"x"}`, shadowedAWSKeyID[1:]},
+		{"value named by its key", `{"api_key":"` + escaped(fakeAlnum20) + `","api_key":"x"}`, fakeAlnum20[1:]},
+		{"password beside host and user", `{"host":"db","user":"svc","password":"` + escaped(fakeRepeatPass) + `","password":"x"}`, fakeRepeatPass[1:]},
+		{"address", `{"a":"` + escaped(fakeAddress) + `","a":"x"}`, fakeAddress[1:]},
+		{"middle one of three", `{"a":"x","a":"` + escaped(shadowedAWSKeyID) + `","a":"y"}`, shadowedAWSKeyID[1:]},
+		{"object in an array", `[{"k":["` + escaped(shadowedAWSKeyID) + `"],"k":null}]`, shadowedAWSKeyID[1:]},
+		{"object under a repeated key", `{"k":{"api_key":"` + escaped(fakeAlnum20) + `"},"k":1}`, fakeAlnum20[1:]},
+		{"key spelled with an escape", `{"k":"` + escaped(shadowedAWSKeyID) + `","\u006b":"x"}`, shadowedAWSKeyID[1:]},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := redactedField(t, tt.document); strings.Contains(got, tt.secret) {
+				t.Errorf("%q went out unmasked: %s", tt.secret, got)
+			}
+			nested := asContentField(t, tt.document)
+			if got := redactedField(t, nested); strings.Contains(got, tt.secret) {
+				t.Errorf("one document further in, %q went out unmasked: %s", tt.secret, got)
+			}
+		})
+	}
+}
+
 // Content that names no key twice must come out exactly as the
 // field-aware pass alone makes it: the duplicate-key check decides
 // nothing else. The corpus is this package's testdata and every JSON

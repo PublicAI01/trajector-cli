@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/betterleaks/betterleaks/detect"
 )
@@ -618,7 +619,47 @@ func embeddedJSONDocument(value string) (any, bool) {
 	if err := json.Unmarshal([]byte(trimmed), &document); err != nil {
 		return nil, false
 	}
+	if hasDuplicateJSONKeys(trimmed) {
+		document = decodeEveryCopy(json.NewDecoder(strings.NewReader(trimmed)))
+	}
 	return document, true
+}
+
+// repeatedValues is every value one object gives the same key.
+type repeatedValues []any
+
+// decodeEveryCopy decodes one JSON value from dec, which must hold valid
+// JSON, as json.Unmarshal does, but keeps each value of a key that an
+// object names more than once: the text of the document carries them all.
+func decodeEveryCopy(dec *json.Decoder) any {
+	tok, _ := dec.Token()
+	switch tok {
+	case json.Delim('{'):
+		object := map[string]any{}
+		for dec.More() {
+			tok, _ := dec.Token()
+			key, _ := tok.(string)
+			value := decodeEveryCopy(dec)
+			if earlier, repeated := object[key]; repeated {
+				copies, _ := earlier.(repeatedValues)
+				if copies == nil {
+					copies = repeatedValues{earlier}
+				}
+				value = append(copies, value)
+			}
+			object[key] = value
+		}
+		_, _ = dec.Token()
+		return object
+	case json.Delim('['):
+		array := []any{}
+		for dec.More() {
+			array = append(array, decodeEveryCopy(dec))
+		}
+		_, _ = dec.Token()
+		return array
+	}
+	return tok
 }
 
 func normalizeCredentialJSONKey(key string) string {
@@ -1031,12 +1072,14 @@ func jsonStringEnd(s string, start int) (int, bool) {
 
 // decodeJSONStringToken decodes a complete JSON string token (quotes included)
 // to its Go string value. Tokens without escapes — the overwhelming majority —
-// take a substring instead of a round trip through encoding/json.
+// take a substring instead of a round trip through encoding/json. A token with
+// a byte that is not valid UTF-8 does not: encoding/json reads that byte as
+// U+FFFD, and the collected values it is matched against were read that way.
 func decodeJSONStringToken(tok string) (string, bool) {
 	if len(tok) < 2 {
 		return "", false
 	}
-	if strings.IndexByte(tok, '\\') < 0 {
+	if strings.IndexByte(tok, '\\') < 0 && utf8.ValidString(tok) {
 		return tok[1 : len(tok)-1], true
 	}
 	var v string
@@ -1247,6 +1290,10 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 		case []any:
 			for _, child := range val {
 				walk("", credentialContext, child)
+			}
+		case repeatedValues:
+			for _, child := range val {
+				walk(key, credentialContext, child)
 			}
 		case string:
 			// Both readings are collected because the applying side, not
