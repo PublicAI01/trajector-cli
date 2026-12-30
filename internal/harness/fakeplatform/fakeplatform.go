@@ -10,6 +10,7 @@ package fakeplatform
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
@@ -167,18 +169,16 @@ type acknowledgement struct {
 
 // Acknowledges answers an upload with a 200 that echoes the batch id the
 // upload carried and sends handshake in the client's own wire struct. An
-// upload whose envelope names no batch id is answered with status 590,
-// so a test never passes against an acknowledgement of nothing. A
+// upload whose envelope names no batch id, or whose index gives two
+// records the same bytes, is answered with status 590, so a test never
+// passes against an acknowledgement of nothing. A
 // handshake with ClearsNotice set is sent with the notice key present
 // and empty, which is how the service withdraws a notice it gave before.
 func Acknowledges(handshake platform.Handshake) func(Request) Response {
 	return func(r Request) Response {
-		ix, err := UploadedIndex(r)
+		ix, err := acceptedIndex(r)
 		if err != nil {
 			return JSON(590, map[string]any{"error": err.Error()})
-		}
-		if ix.BatchID == "" {
-			return JSON(590, map[string]any{"error": "no batch id in envelope"})
 		}
 		body := acknowledgement{BatchID: ix.BatchID, Handshake: handshake}
 		if handshake.Notice != "" || handshake.ClearsNotice {
@@ -190,16 +190,13 @@ func Acknowledges(handshake platform.Handshake) func(Request) Response {
 
 // Echoes answers an upload with status and body as given, except that
 // the body's batch_id is the one the upload carried. The body is not
-// changed. Like Acknowledges, an upload whose envelope names no batch
-// id is answered with status 590.
+// changed. An upload that Acknowledges refuses is answered with status
+// 590 here too.
 func Echoes(status int, body map[string]any) func(Request) Response {
 	return func(r Request) Response {
-		ix, err := UploadedIndex(r)
+		ix, err := acceptedIndex(r)
 		if err != nil {
 			return JSON(590, map[string]any{"error": err.Error()})
-		}
-		if ix.BatchID == "" {
-			return JSON(590, map[string]any{"error": "no batch id in envelope"})
 		}
 		echoed := maps.Clone(body)
 		if echoed == nil {
@@ -208,6 +205,26 @@ func Echoes(status int, body map[string]any) func(Request) Response {
 		echoed["batch_id"] = ix.BatchID
 		return JSON(status, echoed)
 	}
+}
+
+// acceptedIndex is the index of an upload the service can take record by
+// record: it names a batch id, and no two of its records share a byte.
+func acceptedIndex(r Request) (batch.Index, error) {
+	ix, err := UploadedIndex(r)
+	if err != nil {
+		return batch.Index{}, err
+	}
+	if ix.BatchID == "" {
+		return batch.Index{}, errors.New("no batch id in envelope")
+	}
+	items := slices.DeleteFunc(slices.Clone(ix.Records), func(i batch.IndexItem) bool { return i.Size <= 0 })
+	slices.SortFunc(items, func(a, b batch.IndexItem) int { return cmp.Compare(a.Offset, b.Offset) })
+	for i := 1; i < len(items); i++ {
+		if prev := items[i-1]; items[i].Offset < prev.Offset+prev.Size {
+			return batch.Index{}, fmt.Errorf("records at offsets %d and %d overlap", prev.Offset, items[i].Offset)
+		}
+	}
+	return ix, nil
 }
 
 // JSON builds a response with a JSON-encoded body.
