@@ -330,9 +330,8 @@ func (e *BatchRejectedError) Unwrap() error {
 // UploadBatch posts one batch: the uncompressed envelope and the
 // compressed records as two multipart parts, so the service can route
 // on the envelope without unpacking the records. The records parameter
-// accepts only data certified by the redaction pass: this signature is
-// what makes "unredacted data never leaves the machine" a compile-time
-// fact. The budget bounds the attempt end to end; anything non-positive
+// accepts only what the redaction pass has read: this signature makes
+// that a compile-time fact. The budget bounds the attempt end to end; anything non-positive
 // means UploadBudget of the body with no prior timeouts. The returned
 // acknowledgement is only trusted when it echoes the batch id — a 2xx
 // that names no batch proves nothing was persisted, and the caller must

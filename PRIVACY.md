@@ -141,6 +141,19 @@ three lines of it, because nothing tells it apart from ordinary text. A
 password that contains `***` or `...` can be left as written too, because
 a value shown masked or cut short looks the same.
 
+**Nothing is masked for being random alone.** A secret is masked when its
+format is one trajector knows, or when it is random and the name of a
+secret stands just before it: `api_key`, `password`, an `Authorization` or
+`Cookie` header, a flag such as `--token`. Where that is not clear, the text
+is uploaded as written, because hashes, identifiers and code look much the
+same and masking them would destroy the record. So some secrets can be left
+as written even with a name beside them: one that is short, one of letters
+alone, one in hexadecimal, one with punctuation inside. So can a key pasted
+on a line of its own, one named only further away in a sentence, and the
+signature of a signed address. Email addresses at the
+domains reserved for examples and tests, such as `example.com` and
+`localhost`, are not masked either.
+
 **Images and documents.** Claude Code sends an image or a PDF document to
 the API as base64 content inside a message: a screenshot you paste, or a
 file that a tool such as `Read` opens. trajector records this content with

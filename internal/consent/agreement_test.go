@@ -24,7 +24,7 @@ const agreementVersionFloor = "2026-10-14"
 const (
 	pinnedAgreementVersionSHA256 = "43db3cb95c2941e29ec982f2ece5013251a48de9e99763392a364919f1f2145e"
 	pinnedAgreementTextSHA256    = "24e1ffaa78b7f7b7d876bec8ccf9a19a3600a35ba96259a6b129a440e422afa3"
-	pinnedPrivacyMarkdownSHA256  = "881f76ee0e6a2634398bb8f71ad473538e4e82f314456b2de2850ef0cc7036a9"
+	pinnedPrivacyMarkdownSHA256  = "bc752547a9405169d482b53f0a71a871ed1d177efd40a853c398e3a65a5061d9"
 )
 
 const privacyMarkdownPath = "../../PRIVACY.md"

@@ -1,6 +1,7 @@
 // Package redact masks secrets and PII in captured data on the user's
-// own machine, before anything is uploaded: unredacted data never
-// leaves it. Detection is layered pattern matching over text; for JSON
+// own machine, before anything is uploaded: no byte leaves it that this
+// package has not read. What it recognizes is masked; it cannot recognize
+// everything. Detection is layered pattern matching over text; for JSON
 // input the replacements are applied field-aware so masking never
 // breaks JSON structure, message order, tool_use pairing, or thinking
 // signatures, and unparseable input degrades to a full-text scan rather
@@ -9,6 +10,7 @@ package redact
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -147,8 +149,8 @@ var placeholderMaxLength = func() int {
 
 // RedactedBytes represents data that has been through secret redaction.
 // Consumers that require pre-redacted input accept this type to enforce
-// the contract at compile time: unredacted data must never leave the
-// machine, and the type is how a compiler proves a path cannot ship it.
+// the contract at compile time: nothing is uploaded that the redaction
+// pass has not read, and the type is how a compiler proves it of a path.
 //
 // Produced by Masker.JSONLBytes (primary constructor) or AlreadyRedacted for
 // trusted sources.
@@ -277,7 +279,10 @@ var connectionStringRules = []connectionStringRule{
 //  5. Credentials named by their surroundings: DB_PASSWORD=..., a key
 //     that names a secret over a value shaped like one, a password
 //     beside a login target (see credentials.go)
-//  6. PII detection: email and phone patterns (on by default)
+//  6. A random token just after the name of a secret, however the two are
+//     joined: a header, a flag, a table cell, a fallback (see
+//     named_random.go)
+//  7. PII detection: email and phone patterns (on by default)
 //
 // A string is redacted if ANY method flags it. Randomness alone flags
 // nothing: hashes, ids, base64 and sealed content are random too, and
@@ -287,7 +292,7 @@ func redactString(s string) string {
 }
 
 // redactReadings returns both readings of s from one scan. redacted is
-// redactString(s). secretsOnly masks what layers 1-5 recognize and keeps
+// redactString(s). secretsOnly masks what layers 1-6 recognize and keeps
 // PII, for the protected fields of jsonFieldPolicy.
 func redactReadings(s string) (redacted, secretsOnly string) {
 	secrets := detectSecrets(s)
@@ -304,25 +309,19 @@ func detectAllLayers(s string) []taggedRegion {
 	return slices.Concat(detectSecrets(s), detectPII(getPIIPatterns(), s))
 }
 
-// detectSecrets runs layers 1-5 over s.
+// detectSecrets runs layers 1-6 over s.
 func detectSecrets(s string) []taggedRegion {
 	var regions []taggedRegion
 
 	if d := getDetector(); d != nil {
+		type finding struct{ match, secret string }
+		found := make(map[finding]bool)
 		for _, f := range d.DetectString(s) {
-			if f.Secret == "" {
+			if f.Secret == "" || found[finding{f.Match, f.Secret}] {
 				continue
 			}
-			searchFrom := 0
-			for {
-				idx := strings.Index(s[searchFrom:], f.Secret)
-				if idx < 0 {
-					break
-				}
-				absIdx := searchFrom + idx
-				regions = append(regions, taggedRegion{region: region{absIdx, absIdx + len(f.Secret)}})
-				searchFrom = absIdx + len(f.Secret)
-			}
+			found[finding{f.Match, f.Secret}] = true
+			regions = append(regions, findingRegions(s, f.Match, f.Secret)...)
 		}
 	}
 
@@ -340,8 +339,47 @@ func detectSecrets(s string) []taggedRegion {
 	regions = append(regions, detectCredentialValues(s)...)
 	regions = append(regions, detectKeyedCredentials(s)...)
 	regions = append(regions, detectLoginPasswords(s)...)
+	regions = append(regions, detectNamedRandom(s)...)
 
 	return regions
+}
+
+// findingRegions returns every place in s that spells secret. A secret
+// spelled as a word is often the name of the service too, as in
+// postgres://postgres:postgres@db beside image: postgres:16, so it is
+// masked only inside the match that found it.
+func findingRegions(s, match, secret string) []taggedRegion {
+	if !wordCasedPattern.MatchString(secret) || !strings.Contains(match, secret) || !strings.Contains(s, match) {
+		return occurrences(s, secret, 0)
+	}
+	var regions []taggedRegion
+	for _, m := range occurrences(s, match, 0) {
+		regions = append(regions, occurrences(match, secret, m.start)...)
+	}
+	return regions
+}
+
+// occurrences returns where part stands in s, shifted by offset.
+func occurrences(s, part string, offset int) []taggedRegion {
+	var regions []taggedRegion
+	for from := 0; ; {
+		idx := strings.Index(s[from:], part)
+		if idx < 0 {
+			return regions
+		}
+		start := from + idx
+		from = start + len(part)
+		regions = append(regions, taggedRegion{region: region{offset + start, offset + from}})
+	}
+}
+
+func lettersOnly(s string) bool {
+	for _, c := range []byte(s) {
+		if c|0x20 < 'a' || c|0x20 > 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 // applyRegions sorts, merges, and replaces the given regions in s, returning
@@ -645,7 +683,8 @@ func decodeEveryCopy(dec *json.Decoder) any {
 				if copies == nil {
 					copies = repeatedValues{earlier}
 				}
-				value = append(copies, value)
+				copies = append(copies, value)
+				value = copies
 			}
 			object[key] = value
 		}
@@ -718,8 +757,7 @@ func jsonlBytes(b []byte, memo valueMemo) (RedactedBytes, error) {
 // The pattern layer is not optional: content it never saw cannot be
 // certified as redacted, so the refusal travels as an error and the
 // batch packer turns it into a quarantined record rather than shipping
-// it. Failing closed is the only reading of "unredacted data never
-// leaves the machine" that survives a detector that will not load.
+// it.
 // 2026-08-25.
 func requireDetector() error {
 	if _, err := loadDetector(); err != nil {
@@ -1257,9 +1295,16 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 			// hold exactly one verdict for the pair, so the dedup cannot
 			// be made finer; it has to be made decidable. The credential
 			// reading wins, whichever occurrence arrived first.
-			if credential {
-				repls[idx].redacted = redactedPlaceholder
-				repls[idx].secretsOnly = redactedPlaceholder
+			//
+			// The same goes for a value that stands under two names, each
+			// masking a part of it: the shorter reading, which masks
+			// more, wins.
+			switch {
+			case credential:
+				repls[idx].redacted, repls[idx].secretsOnly = redactedPlaceholder, redactedPlaceholder
+			case repls[idx].redacted != redactedPlaceholder:
+				repls[idx].redacted = shorter(repls[idx].redacted, redacted)
+				repls[idx].secretsOnly = shorter(repls[idx].secretsOnly, secretsOnly)
 			}
 			return
 		}
@@ -1271,8 +1316,10 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 			secretsOnly: secretsOnly,
 		})
 	}
-	var walk func(key string, credentialContext bool, v any)
-	walk = func(key string, credentialContext bool, v any) {
+	// name is the text that says what v is: its key, or what jsonName
+	// finds where the key does not say it.
+	var walk func(key, name string, credentialContext bool, v any)
+	walk = func(key, name string, credentialContext bool, v any) {
 		switch val := v.(type) {
 		case map[string]any:
 			// An image/base64 object carries a binary payload in its data
@@ -1285,15 +1332,21 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 				if skipPayload && k == "data" {
 					continue
 				}
-				walk(k, childCredentialContext, child)
+				walk(k, jsonName(val, k, name), childCredentialContext, child)
 			}
 		case []any:
-			for _, child := range val {
-				walk("", credentialContext, child)
+			for i, child := range val {
+				elementName := name
+				if i > 0 {
+					if before, ok := val[i-1].(string); ok && strings.HasPrefix(before, "-") {
+						elementName = before
+					}
+				}
+				walk("", elementName, credentialContext, child)
 			}
 		case repeatedValues:
 			for _, child := range val {
-				walk(key, credentialContext, child)
+				walk(key, name, credentialContext, child)
 			}
 		case string:
 			// Both readings are collected because the applying side, not
@@ -1308,12 +1361,19 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 			// recognizable token kept the rest of itself in the clear,
 			// while one nothing recognized was masked entirely. It is a
 			// key-name verdict, so it holds under both.
-			credentialKey := isCredentialJSONValue(key, val, credentialContext)
+			credentialKey := isCredentialJSONValue(key, val, credentialContext) || name != key && isRandomNamedBy(name, val)
 			if credentialKey {
 				redacted, secretsOnly = redactedPlaceholder, redactedPlaceholder
 			}
-			record(key, val, redacted, secretsOnly, credentialKey)
-			if credentialKey && key != "" {
+			if !credentialKey {
+				redacted, secretsOnly = maskNamedBy(name, redacted), maskNamedBy(name, secretsOnly)
+			}
+			// An element has no key, and a record without one is what every
+			// field falls back to. credential reaches the elements alone.
+			if key != "" || !credentialKey {
+				record(key, val, redacted, secretsOnly, credentialKey)
+			}
+			if credentialKey {
 				credential(val)
 			}
 			for inner := range r.credentials {
@@ -1324,7 +1384,7 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 			}
 		}
 	}
-	walk("", false, v)
+	walk("", "", false, v)
 
 	// A verdict from outside a document reaches the array elements inside
 	// it only when the document is read again with it. The readings a
@@ -1373,6 +1433,13 @@ func collectJSONLReplacements(v any, memo valueMemo, inherited map[string]bool) 
 		})
 	}
 	return repls, credentials
+}
+
+func shorter(a, b string) string {
+	if cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b)) <= 0 {
+		return a
+	}
+	return b
 }
 
 // verdictFromOutsideMayReach reports whether a verdict in all that is

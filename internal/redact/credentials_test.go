@@ -341,6 +341,17 @@ func TestScanOfNestedKeysGrowsWithTheLengthOfTheText(t *testing.T) {
 	}
 }
 
+func TestNameOfAPasswordIsNotALoginPassword(t *testing.T) {
+	t.Parallel()
+	assertFieldRedactionCases(t, kept(
+		"ssh "+fakeLoginHost+"\nRetype new password: passwd: password updated successfully",
+		"ssh "+fakeLoginHost+"\npasswd: Password updated successfully",
+		"ssh "+fakeLoginHost+" password: PASSWD:",
+		"ssh "+fakeLoginHost+"\npwd: Passwd",
+		"sshpass -p Passwd ssh "+fakeLoginHost,
+	))
+}
+
 func TestLoginPasswordIsRedacted(t *testing.T) {
 	t.Parallel()
 	var cases []stringRedactionCase

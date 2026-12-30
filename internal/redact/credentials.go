@@ -2,6 +2,7 @@ package redact
 
 import (
 	"cmp"
+	"encoding/base64"
 	"math"
 	"regexp"
 	"slices"
@@ -15,10 +16,13 @@ import (
 // format, and the generic key and password rules of the pattern layer are
 // filtered out below medium confidence (see minRuleConfidence).
 //
-// Every judgement is stated once, as data in this file: which keys name
+// Each judgement here is stated once, as data in this file: which keys name
 // a secret, what a secret value looks like, how far a host may sit from
 // a password. The text scan and the JSON document walk both read these
 // same tables, so one document gets one verdict however it is spelled.
+// The service reads by these tables too. named_random.go has a list of
+// names and a measure of randomness of its own: it asks more of the value
+// and less of how the name is joined to it.
 
 // secretKeyClass is one family of keys that name a secret. Trailing
 // digits and separators of a key are not part of its name (API_KEY_2 is
@@ -91,7 +95,9 @@ const (
 
 // A login password is any value next to a login target that is at least
 // loginMinLength bytes of printable ASCII, holds none of loginCodeBytes,
-// and is not a placeholder or a reference. Code that builds a login
+// and is not a placeholder, a reference or the bare name of a password, as
+// in what passwd prints: `passwd: password updated successfully`. Code that
+// builds a login
 // (password: getenv("PW"), "-p '" + pw + "'", a; b; c) is the text these
 // bytes keep out; a password that holds one of them is rare.
 const (
@@ -129,6 +135,13 @@ var (
 
 	// sshpassPattern is the password argument of sshpass.
 	sshpassPattern = regexp.MustCompile(`\bsshpass(?:[ \t]+-[A-Za-oq-z]\S*)*[ \t]+-p[ \t]*("[^"]*"|'[^']*'|[!-~]+)`)
+
+	// databaseClientPattern is the password of a MySQL client, which takes
+	// it with no space after -p.
+	databaseClientPattern = regexp.MustCompile(`\b(?:mysql|mariadb)[a-z-]*(?:[ \t]+[^\s;|&]+)*?[ \t]+-p("[^"]*"|'[^']*'|[!-~]+)`)
+
+	// basicCredentialsPattern is the user and password of a request.
+	basicCredentialsPattern = regexp.MustCompile(`(?i)\bbasic[ \t]+([A-Za-z0-9+/]{8,}={0,2})`)
 
 	// dottedReferencePattern is a member access such as
 	// process.env.API_KEY or self.token: a name of a value, not a value.
@@ -335,7 +348,14 @@ func (v *valueShape) isOpaque(lettersAlone bool, minEntropy float64) bool {
 // isLoginSecret reports whether the value, found next to a login target,
 // is a password. See loginMinLength for the rule.
 func (v *valueShape) isLoginSecret() bool {
-	return !v.unreadable && v.end-v.start >= loginMinLength && !v.namesNoSecret()
+	return !v.unreadable && v.end-v.start >= loginMinLength && !v.namesNoSecret() &&
+		!isPasswordWord(strings.TrimSuffix(v.value(), ":"))
+}
+
+func isPasswordWord(value string) bool {
+	return slices.ContainsFunc([]string{"password", "passwd", "pwd"}, func(word string) bool {
+		return strings.EqualFold(value, word)
+	})
 }
 
 func (v *valueShape) namesNoSecret() bool {
@@ -525,6 +545,22 @@ func (r *unquotedReader) readFrom(start int) {
 // keyBefore reads back from the separator at sep to the key before it
 // and classifies it.
 func keyBefore(s string, sep int) (keyedValue, bool) {
+	start, end, quoted := keySpan(s, sep)
+	key := s[start:end]
+	if key == "" || !endsInAnchorWord(key) {
+		return keyedValue{}, false
+	}
+	class := secretKeyClassOf(key)
+	if class == nil {
+		return keyedValue{}, false
+	}
+	quoted = quoted || start > 0 && (s[start-1] == '"' || s[start-1] == '\'')
+	return keyedValue{class: class, keyStart: start, keyQuoted: quoted}, true
+}
+
+// keySpan reads back from the separator at sep over the key before it.
+// quoted is set when a quote closes the key.
+func keySpan(s string, sep int) (start, end int, quoted bool) {
 	j := sep
 	for j > 0 && (s[j-1] == ' ' || s[j-1] == '\t') {
 		j--
@@ -532,7 +568,6 @@ func keyBefore(s string, sep int) (keyedValue, bool) {
 	if j > 0 && s[j-1] == ']' {
 		j--
 	}
-	quoted := false
 	if j > 0 && (s[j-1] == '"' || s[j-1] == '\'') {
 		quoted = true
 		j--
@@ -550,16 +585,7 @@ func keyBefore(s string, sep int) (keyedValue, bool) {
 	for j > 0 && isKeyByte(s[j-1]) {
 		j--
 	}
-	key := s[j:keyEnd]
-	if key == "" || !endsInAnchorWord(key) {
-		return keyedValue{}, false
-	}
-	class := secretKeyClassOf(key)
-	if class == nil {
-		return keyedValue{}, false
-	}
-	quoted = quoted || j > 0 && (s[j-1] == '"' || s[j-1] == '\'')
-	return keyedValue{class: class, keyStart: j, keyQuoted: quoted}, true
+	return j, keyEnd, quoted
 }
 
 func isKeyByte(c byte) bool {
@@ -716,7 +742,23 @@ func detectLoginPasswords(s string) []taggedRegion {
 	if strings.Contains(s, "sshpass") {
 		add(sshpassPattern, (*valueShape).isLoginSecret)
 	}
+	if strings.Contains(s, "mysql") || strings.Contains(s, "mariadb") {
+		add(databaseClientPattern, func(v *valueShape) bool { return v.isOpaque(true, opaqueMinEntropy) })
+	}
+	for _, loc := range basicCredentialsPattern.FindAllStringSubmatchIndex(s, -1) {
+		if isBasicCredentials(s[loc[2]:loc[3]]) {
+			regions = append(regions, taggedRegion{region: region{loc[2], loc[3]}})
+		}
+	}
 	return regions
+}
+
+// isBasicCredentials reports whether value is the base64 of printable
+// text with a colon in it.
+func isBasicCredentials(value string) bool {
+	decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(value, "="))
+	return err == nil && len(decoded) >= loginMinLength && slices.Contains(decoded, ':') &&
+		!slices.ContainsFunc(decoded, func(c byte) bool { return c < ' ' || c > '~' })
 }
 
 // hostLines holds the offsets of the line breaks of s and the numbers,

@@ -1,6 +1,10 @@
 package redact
 
-import "regexp"
+import (
+	"encoding/base64"
+	"regexp"
+	"strings"
+)
 
 // Provider-specific deterministic secret patterns.
 //
@@ -98,9 +102,11 @@ import "regexp"
 // vendors issue and nothing else. The other two patterns take what its rules
 // leave: a fine-grained GitHub token of a length it does not pin, and a
 // Google API key with no ASCII separator around it, as in a Chinese
-// sentence. tokenStart keeps sk- from matching inside a word such as task-
-// and AIza inside base64, and lets a JSON escape stand before the key: the
-// raw-line fall-back path sees `\n` as a backslash and a letter.
+// sentence. leadingEdge keeps sk- from matching inside a word such as task-
+// and AIza inside base64, and lets an escape of JSON, of a URL or of a
+// terminal color stand before the key: the raw-line fall-back path sees
+// `\n` as a backslash and a letter. What follows sk- must have the shape of
+// a secret, since sk-fading-circle-container is a CSS class.
 //
 // The AWS and Slack patterns have no leading \b, for the reason given above for the
 // Supabase prefixes: an id glued to a preceding word character — an
@@ -114,16 +120,39 @@ import "regexp"
 // region, so a pasted list with its separators lost is not left whole.
 // The generic key rule of the pattern layer used to take that run; it is
 // filtered out below medium confidence (see minRuleConfidence).
-const tokenStart = `(?:\b|\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))`
+const leadingEdge = `(?:\b|_|%[0-9A-Fa-f]{2}|\x1b\[[0-9;]*m|\\(?:[bfnrt]|u[0-9A-Fa-f]{4}))`
+
+// encodedPEMPrefix is the base64 of `-----BEGIN `, up to the last
+// character that does not depend on what follows.
+const encodedPEMPrefix = "LS0tLS1CRUdJTi"
 
 var providerTokenPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`sb_secret_[A-Za-z0-9_-]{20,}`),
 	regexp.MustCompile(`sbp_[a-z0-9_-]{20,}`),
 	regexp.MustCompile(`(?:(?:AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})+\b`),
 	regexp.MustCompile(`xox[abeoprs]-[0-9A-Za-z-]{10,}\b`),
-	regexp.MustCompile(tokenStart + `(sk-[A-Za-z0-9_-]{20,})`),
 	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{60,}`),
-	regexp.MustCompile(tokenStart + `(AIza[A-Za-z0-9_-]{35})`),
+	regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{20,}`),
+}
+
+// groupedTokenPatterns are the patterns whose first group is the token.
+// The regexp package skips ahead only to a literal a pattern starts with,
+// and most of these start with none, so a literal every match holds, the
+// key of the map, is looked for first.
+//
+// A Telegram bot token is the number of the bot and a body that starts
+// with AA; it follows the letters `bot` in an address. The token of a
+// Discord webhook is the last part of its address, and the rest stays.
+//
+// A private key in base64 is how a kubeconfig holds one. The same
+// spelling holds certificates, which are public, so the label inside
+// decides.
+var groupedTokenPatterns = map[string]*regexp.Regexp{
+	"sk-":            regexp.MustCompile(leadingEdge + `(sk-[A-Za-z0-9_-]{20,})`),
+	"AIza":           regexp.MustCompile(leadingEdge + `(AIza[A-Za-z0-9_-]{35})`),
+	":AA":            regexp.MustCompile(`([0-9]{8,10}:AA[A-Za-z0-9_-]{33})`),
+	encodedPEMPrefix: regexp.MustCompile(`(` + encodedPEMPrefix + `[A-Za-z0-9+/]{20,}={0,2})`),
+	"webhooks/":      regexp.MustCompile(`discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]{17,20}/([A-Za-z0-9_-]{60,})`),
 }
 
 // detectProviderTokens returns tagged regions for every occurrence of a
@@ -133,10 +162,33 @@ var providerTokenPatterns = []*regexp.Regexp{
 func detectProviderTokens(s string) []taggedRegion {
 	var regions []taggedRegion
 	for _, pat := range providerTokenPatterns {
+		for _, loc := range pat.FindAllStringIndex(s, -1) {
+			regions = append(regions, taggedRegion{region: region{loc[0], loc[1]}})
+		}
+	}
+	for literal, pat := range groupedTokenPatterns {
+		if !strings.Contains(s, literal) {
+			continue
+		}
 		for _, loc := range pat.FindAllStringSubmatchIndex(s, -1) {
-			token := loc[len(loc)-2:] // the group, or the match of a pattern without one
-			regions = append(regions, taggedRegion{region: region{token[0], token[1]}})
+			if literal == "sk-" || literal == ":AA" {
+				_, body, _ := strings.Cut(s[loc[2]:loc[3]], literal)
+				if !shapeOf(body).isOpaque(true, opaqueMinEntropy) {
+					continue
+				}
+			}
+			if literal == encodedPEMPrefix && !encodesPrivateKey(s[loc[2]:loc[3]]) {
+				continue
+			}
+			regions = append(regions, taggedRegion{region: region{loc[2], loc[3]}})
 		}
 	}
 	return regions
+}
+
+// encodesPrivateKey reads the first line of a PEM block in base64.
+func encodesPrivateKey(encoded string) bool {
+	head, err := base64.StdEncoding.DecodeString(encoded[:min(len(encoded)/4*4, 64)])
+	label, _, _ := strings.Cut(string(head), "\n")
+	return err == nil && strings.Contains(label, "PRIVATE KEY")
 }

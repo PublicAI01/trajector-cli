@@ -31,9 +31,9 @@ func plantedCredentials() []plantedCredential {
 		{text: " https://svc:fake-password@db.example.com/app ", secret: "fake-password", maskedInID: true},
 		{text: " postgres://svc:fake/pass?word@db.example.com/app ", secret: "fake/pass?word", maskedInID: true},
 		{text: " DB_PASSWORD=fake,pass;word ", secret: "fake,pass;word", maskedInID: true},
-		{text: "\napi_key: fake0123fake4567\n", secret: "fake0123fake4567", maskedInID: true},
-		{text: " " + shadowedAWSKeyID + " ", secret: shadowedAWSKeyID},
-		{text: " dev.fake@example.com ", secret: "dev.fake@example.com"},
+		{text: " token: api_key: fake0123fake4567 ", secret: "fake0123fake4567", maskedInID: true},
+		{text: recognizedSecret, secret: recognizedSecret, maskedInID: true},
+		{text: " dev.fake@company.org ", secret: "dev.fake@company.org"},
 	}
 }
 
@@ -61,6 +61,7 @@ func FuzzJSONLBytes_MasksAPlantedCredential(f *testing.F) {
 			"array element":     `{"message":{"content":[{"text":"ok"},` + token + `]}}`,
 			"embedded document": `{"content":` + jsonToken(t, `{"stdout":`+token+`,"code":0}`, escaped) + `}`,
 			"password field":    `{"db_password":` + password + `,"argv":["login",` + password + `]}`,
+			"invalid byte":      `{"content":"` + "\xff" + token[1:] + `}`,
 			"line of JSONL":     `{"type":"system"}` + "\n" + `{"content":` + token + "}\n",
 		}
 		if planted.maskedInID {
@@ -89,13 +90,15 @@ func FuzzJSONLBytes_KeepsTheDocumentAroundMaskedValues(f *testing.F) {
 	for _, seed := range []string{
 		"",
 		"not json " + shadowedAWSKeyID,
-		`{"id":"` + toolUseID + `","text":"` + shadowedAWSKeyID + `","n":1.50,"ok":true,"none":null}`,
-		`[{"thinking":"","signature":"` + shadowedAWSKeyID + `"},["dev.fake@example.com",-0,1e2]]`,
-		`{"thinkingSignature":"` + shadowedAWSKeyID + `","SIGNATURE" : "dev.fake@example.com"}`,
+		`{"id":"` + toolUseID + `","text":"` + recognizedSecret + `","n":1.50,"ok":true,"none":null}`,
+		`[{"thinking":"","signature":"` + recognizedSecret + `"},["dev.fake@company.org",-0,1e2]]`,
+		`{"thinkingSignature":"` + recognizedSecret + `","SIGNATURE" : "dev.fake@company.org"}`,
 		`{"db":{"host":"h","user":"u","password":"hunter2hunter"},"argv":["hunter2hunter"]}`,
 		`{"input":"{\"password\":\"hunter2hunter\",\"host\":\"h\",\"user\":\"u\"}","argv":["hunter2hunter"]}`,
-		`{"a":"` + shadowedAWSKeyID + `","a":"x"}`,
-		`{"type":"image","source":{"type":"base64","data":"` + shadowedAWSKeyID + `"}}`,
+		`{"a":"` + recognizedSecret + `","a":"x"}`,
+		`{"session:token:` + fakeAlnum20 + `":"some text, long enough to lose its start"}`,
+		`{"a":1,"a":2,"t":"token \u0041` + fakeAlnum20 + `"}`,
+		`{"type":"image","source":{"type":"base64","data":"` + recognizedSecret + `"}}`,
 		"{\"type\":\"user\"}\n\n{\"cut\":\"\n{\"text\":\"\\u0041KIA\"}\n",
 		"{\n  \"k\\u0065y\": \"\\ud800\xff\"\n}",
 	} {
@@ -137,7 +140,7 @@ func FuzzSegment_KeepsSessionLinesAndStripsTheProjectPath(f *testing.F) {
 		"{\"c\\u0077d\":\"/srv/work\",\"type\":\"relocated\",\"relocatedCwd\":\"/srv/work/project-beta\"}\nnot json\n",
 		" \t{\"cwd\" : \"/srv/work\"}\r\n\r{\"cwd\":\"/srv/work\"}\n",
 		"{\"cwd\":\"/srv/a\",\"cwd\":\"/srv/b\"}\n",
-		"{\"cwd\":[\"/srv/a\"],\"toolUseResult\":{\"type\":\"image\",\"file\":{\"base64\":\"" + shadowedAWSKeyID + "\"}}}\n",
+		"{\"cwd\":[\"/srv/a\"],\"toolUseResult\":{\"type\":\"image\",\"file\":{\"base64\":\"" + recognizedSecret + "\"}}}\n",
 	} {
 		f.Add(seed)
 	}

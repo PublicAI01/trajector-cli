@@ -4,6 +4,52 @@ All notable changes to trajector are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Redaction no longer masks a string only because it looks random. Most
+  of what that masked was not secret: lockfile and commit hashes,
+  session ids, base64 content, chain addresses. They are now uploaded as
+  written. A random string is still masked when the name of a secret
+  stands just before it, however the two are joined, and only the string
+  goes: `apiKey := "…"`, `process.env.API_KEY || "…"`,
+  `["--token", "…"]`, `Authorization: ApiKey …`, `<password>…</password>`,
+  `{"name": "API_KEY", "value": "…"}`. Where it is not clear that a string
+  is a secret, it is left as it is; PRIVACY.md says what that leaves out.
+- Private keys in base64, as a kubeconfig holds them, keys that start with
+  `sk-`, fine-grained GitHub tokens of 60 characters or more,
+  Google API keys that touch Chinese text, Google OAuth client secrets,
+  Telegram bot tokens and the tokens of Discord webhooks are masked by
+  their format.
+- The user and password of a `Basic` header and the password after the
+  `-p` of a MySQL client are masked.
+- An email address at a domain reserved for examples and tests, such as
+  `dev@example.com` or `root@localhost`, is no longer masked, and
+  neither is an image file name such as `Icon@2x.png`.
+- A password that is spelled as a word is masked where it is used as a password and
+  no longer wherever the same word stands. Beside
+  `postgres://postgres:postgres@…`, `image: postgres:16` stays as it is.
+- The word `password` is no longer taken for the password of a login, as
+  in `passwd: password updated successfully` beside a host.
+
+### Fixed
+
+- A secret is masked when its key and value stand inside the value of
+  another key that names a secret, as in `token: api_key: …`,
+  `auth: 'token: …'`, `{"auth": {"token": "…"}}` in a sentence, or
+  `key = os.getenv("APP_SECRET", "…")`. Before, the outer value was
+  judged not to be a secret and the one inside it was not looked at.
+  The same goes for a key that follows a login password with no space,
+  as in `password: …,api_key: …`.
+- The default in `${API_KEY:-…}` is masked when it is a secret, and the
+  text around it stays a valid expansion.
+- In JSON held inside a string, a secret under a key that the JSON
+  repeats is masked in every copy. Before, one written with an escape
+  such as `\u0041` in an earlier copy was left as it was.
+- A secret or an email address in a string that also holds a byte that
+  is not valid UTF-8 is masked. Before, it was found and left as it was.
+
 ## [0.8.2] - 2026-12-18
 
 ### Changed

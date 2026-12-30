@@ -1480,6 +1480,8 @@ func TestProviderKeyWithNoKeyNameIsRedacted(t *testing.T) {
 		"gateway":             "sk" + "-" + body[:48],
 		"gateway, short hex":  "sk" + "-" + "0f3a9c5e7b1d48260f3a9c5e7b1d4826",
 		"Google":              "AI" + "za" + body[:35],
+		"Google OAuth client": "GOC" + "SPX-" + body[:28],
+		"Telegram bot":        "7123456789" + ":AA" + body[:33],
 		"Slack bot":           "xo" + "xb-" + body[:10],
 		"Slack user":          "xo" + "xp-" + body[:10],
 		"Slack app":           "xo" + "xa-" + body[:10],
@@ -1512,6 +1514,17 @@ func TestProviderKeyWithNoKeyNameIsRedacted(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWebhookAddressLosesItsToken(t *testing.T) {
+	t.Parallel()
+	const token = "q7Rz2LmX9vKc4TnB8sWd6YhF3gJp5QeA0uNi1ZoVxCbMrEtDyHkSaGfUwPlI7jO2_-Ab"
+	cases := maskedAs(token,
+		"post to https://discord.com/api/webhooks/123456789012345678/§ now",
+		"https://discordapp.com/api/v10/webhooks/1234567890123456789/§",
+	)
+	cases = append(cases, maskedAs("7123456789"+":AA"+token[:33], "https://api.telegram.org/bot§/getMe")...)
+	assertFieldRedactionCases(t, cases)
 }
 
 func TestIdentifierThatOnlyResemblesAProviderKeyIsKept(t *testing.T) {
