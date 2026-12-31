@@ -11,6 +11,7 @@
 //	    <session-digest>.told           the session was told recording stopped
 //	    <path-digest>.pending           a registration waiting for a migration
 //	    reading.unfinished              a reading the store stopped for want of room
+//	<dir>/moved                         rewritten as an entry moves to another path
 //	<dir>/cursors/                      cursors kept after their entries left
 //	    <cursor-digest>.json            one per session file
 //
@@ -618,16 +619,10 @@ type listing struct {
 	unfinished string
 }
 
-// listTries bounds how often list lists a registry whose entries keep
-// moving while it reads them.
-const listTries = 10
-
 // list reads projectIDHash's registry. The unfinished mark is read
 // before the directory is listed: a reading of the entries listed then
 // covers every entry whose refusal wrote that token. An entry file that
-// vanished since the directory was listed may stand at another path now,
-// under a name that was not listed, so the directory is listed again;
-// after listTries it is passed over.
+// vanished since the directory was listed is passed over.
 func (r *Registry) list(projectIDHash string) (listing, error) {
 	unfinished, _ := r.unfinishedMark(projectIDHash)
 	p, _, err := r.readProject(projectIDHash)
@@ -635,31 +630,14 @@ func (r *Registry) list(projectIDHash string) (listing, error) {
 		return listing{}, err
 	}
 	l := listing{project: p, unfinished: unfinished}
-	for range listTries {
-		vanished, err := l.readEntries(r.projectDir(projectIDHash))
-		if err != nil {
-			return listing{}, err
-		}
-		if !vanished {
-			break
-		}
-	}
-	slices.SortFunc(l.entries, func(a, b entryFile) int { return cmp.Compare(a.Path, b.Path) })
-	return l, nil
-}
-
-// readEntries fills l with the entries in dir, and reports whether one
-// vanished between the listing of dir and its own reading.
-func (l *listing) readEntries(dir string) (vanished bool, err error) {
-	l.entries, l.unreadable = nil, 0
-	names, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+	dir := r.projectDir(projectIDHash)
+	names, err := listEntryFiles(dir)
+	if os.IsNotExist(err) {
+		return l, nil
 	}
 	if err != nil {
-		return false, err
+		return listing{}, err
 	}
-	beforeReadingListed()
 	for _, name := range names {
 		if name.IsDir() || filepath.Ext(name.Name()) != jsonExt {
 			continue
@@ -667,14 +645,14 @@ func (l *listing) readEntries(dir string) (vanished bool, err error) {
 		e, err := readEntryFile(filepath.Join(dir, name.Name()))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			vanished = true
 		case err != nil:
 			l.unreadable++
 		default:
 			l.entries = append(l.entries, e)
 		}
 	}
-	return vanished, nil
+	slices.SortFunc(l.entries, func(a, b entryFile) int { return cmp.Compare(a.Path, b.Path) })
+	return l, nil
 }
 
 // checkProjectIDHash refuses a hash that could name anything but one

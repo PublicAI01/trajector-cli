@@ -1,9 +1,13 @@
 package follow
 
 import (
+	"crypto/rand"
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
+
+	"github.com/PublicAI01/trajector-cli/internal/fsatomic"
 )
 
 type movedEntry struct {
@@ -22,8 +26,10 @@ type movedEntry struct {
 // no entry to make, or else the entry whose file is no longer at its
 // path, the one further on of two. An entry whose path is among paths
 // too does not follow: a search that finds a file at two paths names
-// neither. It lists every entry of every project, so a registration asks it once, and only when it has an
-// entry to make.
+// neither. It lists every entry of every project, so a registration asks
+// it once, and only when it has an entry to make. It lists them again
+// when an entry moved meanwhile: the listing may hold that entry at
+// neither path.
 func (r *Registry) movedEntries(projectIDHash string, paths []string) map[string]movedEntry {
 	wanted := map[string]string{}
 	named := map[string]bool{}
@@ -33,10 +39,22 @@ func (r *Registry) movedEntries(projectIDHash string, paths []string) map[string
 			wanted[cursorName(path)] = path
 		}
 	}
-	moved := map[string]movedEntry{}
 	if len(wanted) == 0 {
-		return moved
+		return map[string]movedEntry{}
 	}
+	var moved map[string]movedEntry
+	for range moveTries {
+		before := r.lastMove()
+		moved = r.entriesOf(projectIDHash, wanted, named)
+		if r.lastMove() == before {
+			break
+		}
+	}
+	return moved
+}
+
+func (r *Registry) entriesOf(projectIDHash string, wanted map[string]string, named map[string]bool) map[string]movedEntry {
+	moved := map[string]movedEntry{}
 	projects, err := r.Projects()
 	if err != nil {
 		return moved
@@ -178,8 +196,30 @@ func (r *Registry) takeOver(m movedEntry, projectIDHash, target string, e entryF
 	if placed, err := placeNewly(target, data, true); err != nil || !placed {
 		return true, err
 	}
+	r.markMove()
 	_, err = r.leave(m.projectIDHash, []*heldEntry{held}, false)
 	return true, err
+}
+
+const movedName = "moved"
+
+// moveTries bounds how often movedEntries lists a registry whose entries
+// keep moving.
+const moveTries = 50
+
+// markMove marks that an entry is moving to another path. It is called
+// once the entry stands at both paths and before it leaves the first. A
+// listing that found it at neither began before it stood at the second
+// and ended after it left the first, so the mark changed meanwhile. A
+// mark that cannot be written stops no takeover.
+func (r *Registry) markMove() {
+	_ = fsatomic.WriteFile(filepath.Join(r.dir, movedName), []byte(rand.Text()), 0o600)
+}
+
+// lastMove is the mark of the last move, empty before the first.
+func (r *Registry) lastMove() string {
+	mark, _ := fsatomic.ReadFile(filepath.Join(r.dir, movedName))
+	return string(mark)
 }
 
 // beforeTakingUp runs as a registration is about to take up another's
@@ -189,7 +229,7 @@ func (r *Registry) takeOver(m movedEntry, projectIDHash, target string, e entryF
 // another process may.
 var beforeTakingUp = func(string) {}
 
-// beforeReadingListed runs between the listing of a project's entries
-// and the reading of them. It is a variable only so a test can change
-// the registry in between, as another process may.
-var beforeReadingListed = func() {}
+// listEntryFiles lists the directory of a project's entries. It is a
+// variable only so a test can change the registry during the listing, as
+// another process may.
+var listEntryFiles = os.ReadDir

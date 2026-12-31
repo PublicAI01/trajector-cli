@@ -370,28 +370,41 @@ func TestRegisterAll_ALinkToAFileWhoseEntryNeedsALaterBuildGetsNoEntry(t *testin
 	}
 }
 
-func TestRegisterAll_AnEntryThatMovesWhileTheEntriesAreReadIsFollowed(t *testing.T) {
+func TestRegisterAll_AnEntryThatMovesDuringTheListingIsFollowed(t *testing.T) {
 	requireSessionSources(t)
-	a := newAdvancing(t)
-	paths := []string{mainPath(t), mainPath(t), mainPath(t)}
-	readOneLine(t, a, paths[0])
-	for _, linked := range paths[1:] {
-		if err := os.Link(paths[0], linked); err != nil {
-			t.Fatal(err)
-		}
-	}
-	moved := false
-	follow.BeforeReadingListed(t, func() {
-		if !moved {
-			moved = true
-			a.register(paths[1], "")
-		}
-	})
+	for name, listsOldPath := range map[string]bool{
+		"the listing holds the path it left": true,
+		"the listing holds neither path":     false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAdvancing(t)
+			paths := []string{mainPath(t), mainPath(t), mainPath(t)}
+			readOneLine(t, a, paths[0])
+			for _, linked := range paths[1:] {
+				if err := os.Link(paths[0], linked); err != nil {
+					t.Fatal(err)
+				}
+			}
+			moved := false
+			follow.ListingEntryFiles(t, func(dir string, read func(string) ([]os.DirEntry, error)) ([]os.DirEntry, error) {
+				names, err := read(dir)
+				if moved {
+					return names, err
+				}
+				moved = true
+				a.register(paths[1], "")
+				if !listsOldPath {
+					names = slices.DeleteFunc(names, func(e os.DirEntry) bool { return e.Name() == digestOf(paths[0])+".json" })
+				}
+				return names, err
+			})
 
-	a.register(paths[2], "")
+			a.register(paths[2], "")
 
-	if stand, err := registeredPaths(a.registry); err != nil || !slices.Equal(stand, paths[2:]) {
-		t.Errorf("Contents().Paths = %q, %v, want only %q", stand, err, paths[2])
+			if stand, err := registeredPaths(a.registry); err != nil || !slices.Equal(stand, paths[2:]) {
+				t.Errorf("Contents().Paths = %q, %v, want only %q", stand, err, paths[2])
+			}
+		})
 	}
 }
 
