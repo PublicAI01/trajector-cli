@@ -4,6 +4,8 @@ go 1.27.0
 
 toolchain go1.27.5
 
+retract v0.8.3 // Tagged and never released; use v0.8.4.
+
 require (
 	github.com/betterleaks/betterleaks v1.10.1
 	github.com/klauspost/compress v1.21.0
