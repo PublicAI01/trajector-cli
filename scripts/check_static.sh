@@ -47,14 +47,14 @@ use_toolchain() {
 # golangci-lint runs from its release archive, not an image: it loads
 # packages through the host's Go toolchain and module cache. The version
 # and the archive checksums are updated by hand, together.
-golangci_version=2.15.0
+golangci_version=2.16.0
 
 golangci_sum() {
 	case $1 in
-	linux-amd64) echo 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea ;;
-	linux-arm64) echo b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998 ;;
-	darwin-amd64) echo 767b899a28285e88ded2823d5dcc4bc5ef681173eb2d80f029a7b17ee4ece3b8 ;;
-	darwin-arm64) echo d1e409481a8ca846c4bc97e781eb5cb1bd5c23353a0b3977a1cbda1b1b6447d5 ;;
+	linux-amd64) echo 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758 ;;
+	linux-arm64) echo 528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066 ;;
+	darwin-amd64) echo 7710ab59de86192b35ec8426689c2f872a76ee4bd9bb32d1b5250a46bcdbe073 ;;
+	darwin-arm64) echo 8f3104e0d219eab74e020263cc3b7a19f5b8868bbf4778ccce2eaaa86bfe5bcf ;;
 	*)
 		echo "check_static: no golangci-lint archive for $1" >&2
 		exit 2
