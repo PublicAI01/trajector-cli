@@ -320,13 +320,15 @@ func (m *Machine) unregisterDisabled() {
 	}
 }
 
-// giveWay removes the entry of every enabled project whose session file
-// has an entry in an enabled project below it too. The entry that
+// giveWay leaves each session file one entry: of two in one enabled
+// project that read the file at two paths, the one with the rest of its
+// session, and of two in nested projects, the inner one's. The entry that
 // stays goes on from the further of the two cursors. A registry not
 // migrated yet takes no part, and a pair a reader holds is left to the
 // next time.
 func (m *Machine) giveWay(grants []routing.Grant) {
 	for _, g := range grants {
+		_, _ = m.registry.LeaveOneOfEach(g.ProjectIDHash)
 		var nearer []string
 		for _, n := range below(g.RootPath, grants) {
 			nearer = append(nearer, n.ProjectIDHash)

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -207,20 +208,264 @@ func TestTakeOver_ANewPathWhoseMovedEntryIsHeldIsRegisteredOnlyOnceItCanBeTakenO
 	}
 }
 
-func TestTakeOver_AnEntryWhoseFileCameBackToItsPathBeforeItWasLockedIsNotTakenOver(t *testing.T) {
+func TestTakeOver_AFileBackAtItsPathBeforeItsEntryWasLockedKeepsOneEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		back    func(moved, path string) error
+		follows bool
+	}{
+		{"as a symbolic link", os.Symlink, true},
+		{"as a hard link", os.Link, true},
+		{"moved back", os.Rename, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireSessionSources(t)
+			a := newAdvancing(t)
+			path := mainPath(t)
+			before := readOneLine(t, a, path)
+			moved := mainPath(t)
+			moveFile(t, path, moved)
+			follow.BeforeTakingUp(t, func(string) {
+				if err := tc.back(moved, path); err != nil {
+					t.Fatal(err)
+				}
+			})
+
+			a.register(moved, "sub")
+
+			stands := path
+			if tc.follows {
+				stands = moved
+			}
+			if paths, err := registeredPaths(a.registry); err != nil || !slices.Equal(paths, []string{stands}) {
+				t.Errorf("Contents().Paths = %q, %v, want only %q", paths, err, stands)
+			}
+			second := assistantLine("m2", 0, "two")
+			appendFile(t, stands, second)
+			n := len(a.handed)
+			a.reader.Advance(path)
+			a.reader.Advance(moved)
+			if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{second}) {
+				t.Errorf("handed after the file came back: indexes %v lines %q, want only the new line under index %d", indexes, lines, before.NextSegment)
+			}
+		})
+	}
+}
+
+func TestRegisterAll_ASessionWhoseMainFileIsAlsoAtItsOldPathIsReadAsOneSession(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		back func(t *testing.T, link func())
+	}{
+		{"before the registration", func(_ *testing.T, link func()) { link() }},
+		{"during the registration", func(t *testing.T, link func()) {
+			t.Helper()
+			follow.BeforeTakingUp(t, func(string) { link() })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireSessionSources(t)
+			a := newAdvancing(t)
+			a.answer = follow.Stored
+			path, moved := mainPath(t), mainPath(t)
+			readOneLine(t, a, path)
+			moveFile(t, path, moved)
+			tc.back(t, func() { _ = os.Symlink(moved, path) })
+			agent := agentPath(moved, "subagents")
+			writeFile(t, agent, assistantLine("a1", 0, "agent"))
+
+			if err := a.registry.RegisterAll(project, []string{moved, agent}, ""); err != nil {
+				t.Fatal(err)
+			}
+
+			wantReadAsOneSession(t, a, moved, moved, agent)
+		})
+	}
+}
+
+// wantReadAsOneSession fails unless the entry that stands for main is
+// of the session both files belong to, and what the agent file is given
+// while the session is outside is handed to no one.
+func wantReadAsOneSession(t *testing.T, a *advancing, main string, files ...string) {
+	t.Helper()
+	_, held, ok := a.registry.Holder(project, main)
+	read, err := a.registry.SessionFiles(project, held)
+	var paths []string
+	for _, f := range read {
+		paths = append(paths, f.Path)
+	}
+	slices.Sort(files)
+	slices.Sort(paths)
+	if !ok || err != nil || !slices.Equal(paths, files) {
+		t.Errorf("files read with %s = %q, %v, want %q", main, paths, err, files)
+	}
+	appendFile(t, main, relocatedLine("/elsewhere"))
+	for _, path := range files {
+		if strings.Contains(path, "agent-") {
+			appendFile(t, path, writtenIn("/elsewhere", assistantLine("a2", 0, "outside")))
+		}
+	}
+	n := len(a.handed)
+	for _, f := range read {
+		a.reader.Advance(f.Path)
+	}
+	if _, lines := a.handedSince(n); strings.Contains(strings.Join(lines, ""), "outside") {
+		t.Errorf("handed %q, want nothing the agent wrote while its session was outside", lines)
+	}
+}
+
+func TestRegisterAll_AFileWhoseEntryIsAtALinkToNothingIsReadAtItsPath(t *testing.T) {
+	requireSessionSources(t)
+	a := newAdvancing(t)
+	path, moved, last := mainPath(t), mainPath(t), mainPath(t)
+	before := readOneLine(t, a, path)
+	moveFile(t, path, last)
+	if err := os.Symlink(moved, path); err != nil {
+		t.Fatal(err)
+	}
+
+	a.register(last, "")
+
+	second := assistantLine("m2", 0, "two")
+	appendFile(t, last, second)
+	n := len(a.handed)
+	a.reader.Advance(last)
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed: indexes %v lines %q, want only the new line under index %d", indexes, lines, before.NextSegment)
+	}
+}
+
+func TestRegisterAll_ASearchThatFindsOneFileAtTwoPathsMakesOneEntryAndMovesNone(t *testing.T) {
+	requireSessionSources(t)
+	a := newAdvancing(t)
+	path, linked := mainPath(t), mainPath(t)
+	writeFile(t, path, "")
+	if err := os.Link(path, linked); err != nil {
+		t.Fatal(err)
+	}
+	for _, found := range [][]string{{path, linked}, {linked, path}} {
+		if err := a.registry.RegisterAll(project, found, ""); err != nil {
+			t.Fatal(err)
+		}
+		if paths, err := registeredPaths(a.registry); err != nil || !slices.Equal(paths, []string{path}) {
+			t.Errorf("Contents().Paths after finding %q = %q, %v, want only %q", found, paths, err, path)
+		}
+	}
+}
+
+func TestRegisterAll_ALinkToAFileWhoseEntryNeedsALaterBuildGetsNoEntry(t *testing.T) {
+	requireSessionSources(t)
+	a := newAdvancing(t)
+	path, linked := mainPath(t), mainPath(t)
+	readOneLine(t, a, path)
+	setKey(t, entryFileOf(a.dir, path), "needs", `["later"]`)
+	if err := os.Symlink(path, linked); err != nil {
+		t.Fatal(err)
+	}
+
+	a.register(linked, "")
+
+	if paths, err := registeredPaths(a.registry); err != nil || !slices.Equal(paths, []string{path}) {
+		t.Errorf("Contents().Paths = %q, %v, want only %q", paths, err, path)
+	}
+}
+
+func TestRegisterAll_AnEntryThatMovesWhileTheEntriesAreReadIsFollowed(t *testing.T) {
+	requireSessionSources(t)
+	a := newAdvancing(t)
+	paths := []string{mainPath(t), mainPath(t), mainPath(t)}
+	readOneLine(t, a, paths[0])
+	for _, linked := range paths[1:] {
+		if err := os.Link(paths[0], linked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved := false
+	follow.BeforeReadingListed(t, func() {
+		if !moved {
+			moved = true
+			a.register(paths[1], "")
+		}
+	})
+
+	a.register(paths[2], "")
+
+	if stand, err := registeredPaths(a.registry); err != nil || !slices.Equal(stand, paths[2:]) {
+		t.Errorf("Contents().Paths = %q, %v, want only %q", stand, err, paths[2])
+	}
+}
+
+func TestRegisterAll_RegistrationsOfOneFileAtThreePathsAtOnceLeaveOneEntry(t *testing.T) {
+	requireSessionSources(t)
+	for range 5 {
+		a := newAdvancing(t)
+		paths := []string{mainPath(t), mainPath(t), mainPath(t)}
+		readOneLine(t, a, paths[0])
+		for _, linked := range paths[1:] {
+			if err := os.Link(paths[0], linked); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var wg sync.WaitGroup
+		for g := range 6 {
+			wg.Go(func() {
+				r := follow.Open(a.dir)
+				for i := range 6 {
+					if err := r.RegisterAll(project, []string{paths[(g+i)%len(paths)]}, ""); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+		}
+		wg.Wait()
+
+		if stand, err := registeredPaths(a.registry); err != nil || len(stand) != 1 {
+			t.Fatalf("Contents().Paths = %q, %v, want one", stand, err)
+		}
+	}
+}
+
+func TestHolder_NamesTheOldPathWhileItsEntryIsHeldFromFollowingTheFile(t *testing.T) {
+	requireSessionSources(t)
+	follow.SetEntryLockWait(t, 20*time.Millisecond)
+	a := newAdvancing(t)
+	path, linked := mainPath(t), mainPath(t)
+	readOneLine(t, a, path)
+	if err := os.Symlink(path, linked); err != nil {
+		t.Fatal(err)
+	}
+	release := follow.HoldEntry(t, a.registry, project, path)
+	defer release()
+
+	a.register(linked, "")
+
+	if _, held, ok := a.registry.Holder(project, linked); !ok || held != path {
+		t.Errorf("Holder = %q, %v, want the entry at %q", held, ok, path)
+	}
+}
+
+func TestRegisterAll_MakesNoEntryForAPathItsFileLeftWhileAnEntryOfTheSessionFileStands(t *testing.T) {
 	a := newAdvancing(t)
 	path := mainPath(t)
 	before := readOneLine(t, a, path)
 	moved := filepath.Join(t.TempDir(), sessionID+".jsonl")
-	moveFile(t, path, moved)
-	follow.BeforeTakingUp(t, func(string) {
-		writeFile(t, path, assistantLine("m1", 0, "one"))
-	})
+	away := filepath.Join(t.TempDir(), "away.jsonl")
+	moveFile(t, path, away)
 
 	a.register(moved, "")
 
-	if f := a.entry(path); !sameFile(f, before) {
-		t.Errorf("entry of the file back at its path = %+v, want it as it was: %+v", f, before)
+	if paths, err := registeredPaths(a.registry); err != nil || !slices.Equal(paths, []string{path}) {
+		t.Errorf("Contents().Paths while no file is at the new path = %q, %v, want no entry made for it", paths, err)
+	}
+	moveFile(t, away, moved)
+	second := assistantLine("m2", 0, "two")
+	appendFile(t, moved, second)
+	a.register(moved, "")
+	n := len(a.handed)
+	a.reader.Advance(moved)
+	if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{before.NextSegment}) || !slices.Equal(lines, []string{second}) {
+		t.Errorf("handed once the file is at the new path: indexes %v lines %q, want only the new line under index %d", indexes, lines, before.NextSegment)
 	}
 }
 
@@ -260,15 +505,30 @@ func otherEntryFileOf(dir, path string) string {
 	return filepath.Join(dir, otherProject, digestOf(path)+".json")
 }
 
-// twoEntriesOfOneSessionFile registers, in each project, a file of the
-// same session at its own path, at the next segments given. Each is
-// registered before its file is written, so neither registration finds
-// the other's file at its path.
+// placeEntry puts an unread entry for path in projectIDHash, whatever
+// other entry stands for its session file: no registration makes a
+// second one.
+func placeEntry(t *testing.T, a *advancing, projectIDHash, path string) {
+	t.Helper()
+	if err := a.registry.SetGaps(projectIDHash, follow.Gaps{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(a.dir, projectIDHash), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entry := fmt.Appendf(nil, `{"path":%q,"inode":0,"size":0,"offset":0,"next_segment":0,"message_ids":[]}`, path)
+	if err := follow.PlaceNew(filepath.Join(a.dir, projectIDHash, digestOf(path)+".json"), entry); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// twoEntriesOfOneSessionFile puts, in each project, an entry of a file
+// of the same session at its own path, at the next segments given.
 func twoEntriesOfOneSessionFile(t *testing.T, a *advancing, next, otherNext string) (path, otherPath string) {
 	t.Helper()
 	path, otherPath = mainPath(t), mainPath(t)
-	mustRegister(t, a.registry, project, path)
-	mustRegister(t, a.registry, otherProject, otherPath)
+	placeEntry(t, a, project, path)
+	placeEntry(t, a, otherProject, otherPath)
 	writeFile(t, path, assistantLine("m1", 0, "one"))
 	writeFile(t, otherPath, assistantLine("m1", 0, "one"))
 	setKey(t, entryFileOf(a.dir, path), "next_segment", next)

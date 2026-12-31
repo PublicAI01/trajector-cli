@@ -3,6 +3,7 @@ package follow_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -525,7 +526,7 @@ func TestRegistry_ConcurrentRegistersDoNotLoseEntries(t *testing.T) {
 		for g := range perRegistry {
 			var paths []string
 			for i := range perGoroutine {
-				paths = append(paths, abs(t, filepath.Join("r"+string(rune('0'+ri)), "g"+string(rune('0'+g)), "f"+string(rune('0'+i))+".jsonl")))
+				paths = append(paths, abs(t, fmt.Sprintf("r%d-g%d-f%d.jsonl", ri, g, i)))
 			}
 			want = append(want, paths...)
 			wg.Go(func() {

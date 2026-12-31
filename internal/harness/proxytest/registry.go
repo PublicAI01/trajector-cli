@@ -41,6 +41,30 @@ func (s *Sandbox) RegisterSessionFile(projectIDHash, path, subpath string) {
 	}
 }
 
+// PlaceEntry puts an unread entry for path in the registry of a project
+// that has one, whatever other entry stands for its session file, as an
+// earlier build could leave one: a registration makes no second entry.
+func (s *Sandbox) PlaceEntry(projectIDHash, path string) {
+	s.t.Helper()
+	contents, err := s.registry().Contents(projectIDHash)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.registry().SetGaps(projectIDHash, contents.Gaps); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(s.entryFile(projectIDHash, path)), 0o700); err != nil {
+		s.t.Fatal(err)
+	}
+	entry, err := json.Marshal(RegisteredFile{Path: path})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := fsatomic.WriteFile(s.entryFile(projectIDHash, path), entry, 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 // NameSession records that a session hook named the session path
 // belongs to at at, as a hook of a session whose process it could not
 // tell does.

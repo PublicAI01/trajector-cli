@@ -55,6 +55,14 @@ All notable changes to trajector are documented here. The format follows
   such as `\u0041` in an earlier copy was left as it was.
 - A secret or an email address in a string that also holds a byte that
   is not valid UTF-8 is masked. Before, it was found and left as it was.
+- A session file that Claude Code moves, and that is back at its old
+  path a moment later, is no longer uploaded a second time from its
+  first line, with every later line sent twice. It is read at its new
+  path, together with the agent files beside it. Where an earlier
+  version left a project reading one session file at two paths,
+  `trajector doctor` or the next upgrade leaves one of them.
+- A session file that moves on while its old path is a link to where it
+  was is read again. Before, nothing read it any more.
 
 ## [0.8.2] - 2026-12-18
 

@@ -192,8 +192,11 @@ type projectFile struct {
 // registration is refused with ErrMigrationPending: nothing here waits
 // for a migration. A path whose cursor is in an entry another holds is
 // left unregistered, for the next registration of it. A path of a
-// session file that has an entry in any project, whose file is still
-// at its path, is left unregistered: a session file has one entry.
+// session file that has an entry in any project is left unregistered
+// while that entry's file is still at its path, or while no file is at
+// the path to register: a session file has one entry. An entry of this
+// project whose path names the same file on disk goes to the path
+// registered instead.
 func (r *Registry) RegisterAll(projectIDHash string, paths []string, subpath string) error {
 	for _, path := range paths {
 		if !filepath.IsAbs(path) {
@@ -219,6 +222,9 @@ func (r *Registry) RegisterAll(projectIDHash string, paths []string, subpath str
 	for _, path := range paths {
 		if err := r.create(projectIDHash, entryFile{Path: path, Subpath: subpath}, moved); err != nil && !errors.Is(err, errMovedEntryHeld) {
 			return err
+		}
+		if _, err := os.Lstat(r.entryPath(projectIDHash, path)); err == nil && !notAtItsPath(path) {
+			moved[cursorName(path)] = movedEntry{projectIDHash: projectIDHash, path: path, atItsPath: true}
 		}
 	}
 	return nil
@@ -612,10 +618,16 @@ type listing struct {
 	unfinished string
 }
 
+// listTries bounds how often list lists a registry whose entries keep
+// moving while it reads them.
+const listTries = 10
+
 // list reads projectIDHash's registry. The unfinished mark is read
 // before the directory is listed: a reading of the entries listed then
 // covers every entry whose refusal wrote that token. An entry file that
-// vanished since the directory was listed is passed over.
+// vanished since the directory was listed may stand at another path now,
+// under a name that was not listed, so the directory is listed again;
+// after listTries it is passed over.
 func (r *Registry) list(projectIDHash string) (listing, error) {
 	unfinished, _ := r.unfinishedMark(projectIDHash)
 	p, _, err := r.readProject(projectIDHash)
@@ -623,14 +635,31 @@ func (r *Registry) list(projectIDHash string) (listing, error) {
 		return listing{}, err
 	}
 	l := listing{project: p, unfinished: unfinished}
-	dir := r.projectDir(projectIDHash)
+	for range listTries {
+		vanished, err := l.readEntries(r.projectDir(projectIDHash))
+		if err != nil {
+			return listing{}, err
+		}
+		if !vanished {
+			break
+		}
+	}
+	slices.SortFunc(l.entries, func(a, b entryFile) int { return cmp.Compare(a.Path, b.Path) })
+	return l, nil
+}
+
+// readEntries fills l with the entries in dir, and reports whether one
+// vanished between the listing of dir and its own reading.
+func (l *listing) readEntries(dir string) (vanished bool, err error) {
+	l.entries, l.unreadable = nil, 0
 	names, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return l, nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
 	if err != nil {
-		return listing{}, err
+		return false, err
 	}
+	beforeReadingListed()
 	for _, name := range names {
 		if name.IsDir() || filepath.Ext(name.Name()) != jsonExt {
 			continue
@@ -638,14 +667,14 @@ func (r *Registry) list(projectIDHash string) (listing, error) {
 		e, err := readEntryFile(filepath.Join(dir, name.Name()))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			vanished = true
 		case err != nil:
 			l.unreadable++
 		default:
 			l.entries = append(l.entries, e)
 		}
 	}
-	slices.SortFunc(l.entries, func(a, b entryFile) int { return cmp.Compare(a.Path, b.Path) })
-	return l, nil
+	return vanished, nil
 }
 
 // checkProjectIDHash refuses a hash that could name anything but one

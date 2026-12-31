@@ -1,6 +1,7 @@
 package follow_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ import (
 func readByBoth(t *testing.T, a *advancing, path string, outer, other int) (follow.File, follow.File) {
 	t.Helper()
 	mustRegister(t, a.registry, project, path)
-	mustRegister(t, a.registry, otherProject, path)
+	placeEntry(t, a, otherProject, path)
 	writeFile(t, path, "")
 	a.answer = follow.Stored
 	for i := range max(outer, other) {
@@ -140,7 +141,7 @@ func TestGiveWay_RemovesTheOuterEntryOfAPairBeforeItTurnsToTheNext(t *testing.T)
 	paths := []string{mainPath(t), filepath.Join(t.TempDir(), "sid-second.jsonl")}
 	for i, path := range paths {
 		mustRegister(t, a.registry, project, path)
-		mustRegister(t, a.registry, otherProject, path)
+		placeEntry(t, a, otherProject, path)
 		writeFile(t, path, assistantLine("m1", 0, "one"))
 		setKey(t, entryFileOf(a.dir, path), "next_segment", strconv.Itoa(3+2*i))
 		setKey(t, otherEntryFileOf(a.dir, path), "next_segment", strconv.Itoa(1+i))
@@ -226,5 +227,202 @@ func TestGiveWay_WritesNothingThatCanFailBetweenTheEntryThatStaysAndTheRemovalOf
 	outer, inner := keysOf(t, entryFileOf(a.dir, path)), keysOf(t, otherEntryFileOf(a.dir, path))
 	if string(outer["offset"]) == string(inner["offset"]) && string(outer["next_segment"]) == string(inner["next_segment"]) {
 		t.Errorf("both entries of %s stand at offset %s, next segment %s", filepath.Base(path), outer["offset"], outer["next_segment"])
+	}
+}
+
+// readAtTwoPaths has one session file read through two entries of
+// project, each at its own path, link making the second: one turn a
+// line, the first turns read at path and the first linkedTurns at
+// linked. It returns both entries.
+func readAtTwoPaths(t *testing.T, a *advancing, link func(path, linked string) error, turns, linkedTurns int) (first, second follow.File) {
+	t.Helper()
+	requireSessionSources(t)
+	path, linked := mainPath(t), mainPath(t)
+	writeFile(t, path, "")
+	if err := link(path, linked); err != nil {
+		t.Fatal(err)
+	}
+	placeEntry(t, a, project, path)
+	placeEntry(t, a, project, linked)
+	a.answer = follow.Stored
+	for i := range max(turns, linkedTurns) {
+		appendFile(t, path, assistantLine("m"+string(rune('a'+i)), 0, "turn"))
+		if i < turns {
+			a.reader.Advance(path)
+		}
+		if i < linkedTurns {
+			a.reader.Advance(linked)
+		}
+	}
+	return a.entry(path), a.entry(linked)
+}
+
+func (a *advancing) leaveOneOfEach() int {
+	a.t.Helper()
+	removed, err := a.registry.LeaveOneOfEach(project)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return removed
+}
+
+func TestLeaveOneOfEach_KeepsTheEntryOfOneFileAtTwoPathsThatGaveOutMoreIndexes(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		link               func(path, linked string) error
+		turns, linkedTurns int
+	}{
+		{"a symbolic link behind", os.Symlink, 3, 1},
+		{"a symbolic link ahead", os.Symlink, 1, 3},
+		{"a hard link behind", os.Link, 3, 1},
+		{"a hard link ahead", os.Link, 1, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAdvancing(t)
+			first, second := readAtTwoPaths(t, a, tc.link, tc.turns, tc.linkedTurns)
+			further, behind := first, second
+			if second.NextSegment > first.NextSegment {
+				further, behind = second, first
+			}
+
+			if removed := a.leaveOneOfEach(); removed != 1 {
+				t.Errorf("LeaveOneOfEach removed %d entries, want 1", removed)
+			}
+
+			if paths, err := registeredPaths(a.registry); err != nil || !slices.Equal(paths, []string{further.Path}) {
+				t.Errorf("Contents().Paths = %q, %v, want only %q", paths, err, further.Path)
+			}
+			last := assistantLine("m-last", 0, "last")
+			appendFile(t, further.Path, last)
+			a.register(behind.Path, "")
+			n := len(a.handed)
+			a.reader.Advance(behind.Path)
+			a.reader.Advance(further.Path)
+			if indexes, lines := a.handedSince(n); !slices.Equal(indexes, []int{further.NextSegment}) || !slices.Equal(lines, []string{last}) {
+				t.Errorf("handed after: indexes %v lines %q, want only the new line under index %d", indexes, lines, further.NextSegment)
+			}
+		})
+	}
+}
+
+func TestLeaveOneOfEach_LeavesTwoCopiesOfASessionFile(t *testing.T) {
+	a := newAdvancing(t)
+	copied := func(_, linked string) error { return os.WriteFile(linked, nil, 0o600) }
+	readAtTwoPaths(t, a, copied, 3, 1)
+
+	if removed := a.leaveOneOfEach(); removed != 0 {
+		t.Errorf("LeaveOneOfEach removed %d entries of two files, want none", removed)
+	}
+}
+
+func TestLeaveOneOfEach_LeavesAPairEitherOfWhichAReaderHoldsToTheNextCall(t *testing.T) {
+	for _, held := range []string{"the entry that stays", "the entry that leaves"} {
+		t.Run(held, func(t *testing.T) {
+			a := newAdvancing(t)
+			further, behind := readAtTwoPaths(t, a, os.Symlink, 3, 1)
+			path := further.Path
+			if held == "the entry that leaves" {
+				path = behind.Path
+			}
+			release := follow.HoldEntry(t, a.registry, project, path)
+
+			if removed := a.leaveOneOfEach(); removed != 0 {
+				t.Errorf("LeaveOneOfEach removed %d entries while a reader held one, want none", removed)
+			}
+
+			release()
+			if removed := a.leaveOneOfEach(); removed != 1 {
+				t.Errorf("LeaveOneOfEach once the reader let go removed %d entries, want 1", removed)
+			}
+		})
+	}
+}
+
+func TestLeaveOneOfEach_KeepsWhatTheEntryThatLeavesNoticed(t *testing.T) {
+	a := newAdvancing(t)
+	_, behind := readAtTwoPaths(t, a, os.Symlink, 3, 1)
+	setKey(t, entryFileOf(a.dir, behind.Path), "signals", `{"assistant_lines_without_message_id":1}`)
+
+	a.leaveOneOfEach()
+
+	if signals, err := signalsOf(a.registry); err != nil || signals.AssistantLinesWithoutMessageID != 1 {
+		t.Errorf("project signals = %+v, %v, want those of the entry that left", signals, err)
+	}
+}
+
+func TestLeaveOneOfEach_LeavesTheEntriesOfOneSessionUnderOnePath(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		turns, linkedTurns int
+	}{
+		{"main file further at the first path", 3, 1},
+		{"main file further at the second path", 1, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireSessionSources(t)
+			a := newAdvancing(t)
+			a.answer = follow.Stored
+			dir, linkedDir := filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")
+			main, linked := filepath.Join(dir, sessionID+".jsonl"), filepath.Join(linkedDir, sessionID+".jsonl")
+			agent, linkedAgent := agentPath(main, "subagents"), agentPath(linked, "subagents")
+			writeFile(t, main, "")
+			writeFile(t, agent, assistantLine("a1", 0, "agent"))
+			if err := os.Symlink(dir, linkedDir); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{main, linked, agent, linkedAgent} {
+				placeEntry(t, a, project, path)
+			}
+			for i := range 3 {
+				appendFile(t, main, assistantLine("m"+string(rune('a'+i)), 0, "turn"))
+				if i < tc.turns {
+					a.reader.Advance(main)
+				}
+				if i < tc.linkedTurns {
+					a.reader.Advance(linked)
+				}
+			}
+			a.reader.Advance(agent)
+
+			if removed := a.leaveOneOfEach(); removed != 2 {
+				t.Errorf("LeaveOneOfEach removed %d entries, want 2", removed)
+			}
+
+			paths, err := registeredPaths(a.registry)
+			if err != nil || len(paths) != 2 {
+				t.Fatalf("Contents().Paths = %q, %v, want two", paths, err)
+			}
+			at := main
+			if slices.Contains(paths, linked) {
+				at = linked
+			}
+			if f := a.entry(at); f.NextSegment != 3 {
+				t.Errorf("next segment of the main file = %d, want 3, past what either entry gave out", f.NextSegment)
+			}
+			wantReadAsOneSession(t, a, at, at, agentPath(at, "subagents"))
+		})
+	}
+}
+
+func TestLeaveOneOfEach_LeavesOneOfTwoLinksWithACopyBetweenThem(t *testing.T) {
+	requireSessionSources(t)
+	a := newAdvancing(t)
+	base := t.TempDir()
+	var paths []string
+	for _, dir := range []string{"a", "b", "c"} {
+		paths = append(paths, filepath.Join(base, dir, sessionID+".jsonl"))
+	}
+	writeFile(t, paths[0], assistantLine("m1", 0, "one"))
+	writeFile(t, paths[1], assistantLine("m1", 0, "one"))
+	writeFile(t, paths[2], "")
+	if err := errors.Join(os.Remove(paths[2]), os.Link(paths[0], paths[2])); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		placeEntry(t, a, project, path)
+	}
+
+	if removed := a.leaveOneOfEach(); removed != 1 {
+		t.Errorf("LeaveOneOfEach removed %d entries, want 1", removed)
 	}
 }

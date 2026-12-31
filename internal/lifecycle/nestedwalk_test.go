@@ -123,6 +123,49 @@ func (e *env) sentSegments() map[string][]int {
 	return sent
 }
 
+func TestASessionFileReadAtTwoPathsOfOneProjectKeepsTheEntryThatReadFurther(t *testing.T) {
+	for _, settle := range []struct {
+		name string
+		run  func(e *env)
+	}{
+		{"doctor", func(e *env) { e.doctor() }},
+		{"finish of an upgrade", func(e *env) {
+			if err := e.machine().FinishUpgrade(e.t.Context()); err != nil {
+				e.t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(settle.name, func(t *testing.T) {
+			proxytest.RequireSessionSources(t)
+			e := newEnv(t)
+			e.aProxylessTarget()
+			e.enableProject()
+			e.injectWithProxy()
+			root := e.canonicalRoot()
+			path := e.putSessionFile(discover.Encode(root)+"/"+nestedSession+".jsonl", "")
+			linked := filepath.Join(e.sessionFilesRoot(), discover.Encode(e.below("wt")), nestedSession+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(linked), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(path, linked); err != nil {
+				t.Fatal(err)
+			}
+			e.registerFile(root, path, "")
+			for _, id := range []string{"m-0", "m-1"} {
+				appendLine(t, path, `{"type":"assistant","sessionId":"`+nestedSession+`","message":{"id":"`+id+`","role":"assistant"}}`)
+				e.machine().ReadSessionFiles(t.Context(), root, discardIO())
+			}
+			e.sandbox.PlaceEntry(proxytest.ProjectIDHash(root), linked)
+
+			settle.run(e)
+
+			if got := e.registeredPaths(root); !slices.Equal(got, []string{path}) {
+				t.Errorf("registry = %q, want only %q", got, path)
+			}
+		})
+	}
+}
+
 func TestASessionFileWithAnEntryInAnOuterAndAnInnerProjectKeepsTheInnerOneOnFromTheFurtherCursor(t *testing.T) {
 	for _, settle := range []struct {
 		name string
@@ -146,7 +189,7 @@ func TestASessionFileWithAnEntryInAnOuterAndAnInnerProjectKeepsTheInnerOneOnFrom
 			proxytest.ProjectSettings(t, inner).Inject(e.deps.ExecPath, "")
 			path := filepath.Join(e.sessionFilesRoot(), discover.Encode(inner), nestedSession+".jsonl")
 			e.registerFile(outer, path, "inner")
-			e.registerFile(inner, path, "")
+			e.sandbox.PlaceEntry(proxytest.ProjectIDHash(inner), path)
 			e.putSessionFile(discover.Encode(inner)+"/"+nestedSession+".jsonl", "")
 			line := func(id string) string {
 				return `{"type":"assistant","sessionId":"` + nestedSession + `","message":{"id":"` + id + `","role":"assistant"}}`

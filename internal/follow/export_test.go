@@ -103,3 +103,12 @@ func HoldEntry(t testing.TB, r *Registry, projectIDHash, path string) (release f
 	}
 	return func() { held.unlock() }
 }
+
+// BeforeReadingListed has every listing of a project's entries in this
+// test binary call at before it reads the entries, until t ends.
+func BeforeReadingListed(t testing.TB, at func()) {
+	t.Helper()
+	was := beforeReadingListed
+	beforeReadingListed = at
+	t.Cleanup(func() { beforeReadingListed = was })
+}

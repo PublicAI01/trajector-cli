@@ -11,20 +11,26 @@ type movedEntry struct {
 	path          string
 	nextSegment   int
 	atItsPath     bool
+	// follows is set while the path asked about names the same file on
+	// disk as path, in the same project, and path was not asked about too.
+	follows bool
 }
 
 // movedEntries are the entries, of any project, of the session files at
 // paths that projectIDHash has no entry of yet, by cursor name: an entry
 // whose file is still at its path, which stands for the file and leaves
 // no entry to make, or else the entry whose file is no longer at its
-// path, the one further on of two. It lists every entry of every
-// project, so a registration asks it once, and only when it has an
+// path, the one further on of two. An entry whose path is among paths
+// too does not follow: a search that finds a file at two paths names
+// neither. It lists every entry of every project, so a registration asks it once, and only when it has an
 // entry to make.
 func (r *Registry) movedEntries(projectIDHash string, paths []string) map[string]movedEntry {
-	wanted := map[string]bool{}
+	wanted := map[string]string{}
+	named := map[string]bool{}
 	for _, path := range paths {
-		if _, err := os.Lstat(r.entryPath(projectIDHash, path)); errors.Is(err, fs.ErrNotExist) && !notAtItsPath(path) {
-			wanted[cursorName(path)] = true
+		named[path] = true
+		if _, err := os.Lstat(r.entryPath(projectIDHash, path)); errors.Is(err, fs.ErrNotExist) {
+			wanted[cursorName(path)] = path
 		}
 	}
 	moved := map[string]movedEntry{}
@@ -43,11 +49,13 @@ func (r *Registry) movedEntries(projectIDHash string, paths []string) map[string
 		entries := l.entries
 		for _, e := range entries {
 			name := cursorName(e.Path)
-			if !wanted[name] || moved[name].atItsPath {
+			path, ok := wanted[name]
+			if !ok || moved[name].atItsPath {
 				continue
 			}
 			if !notAtItsPath(e.Path) {
-				moved[name] = movedEntry{projectIDHash: project, path: e.Path, atItsPath: true}
+				follows := project == projectIDHash && !named[e.Path] && sameFileOnDisk(e.Path, path)
+				moved[name] = movedEntry{projectIDHash: project, path: e.Path, atItsPath: true, follows: follows}
 				continue
 			}
 			if !e.readable() {
@@ -70,6 +78,9 @@ func (r *Registry) Holder(projectIDHash, path string) (holder, held string, ok b
 	if _, err := os.Lstat(r.entryPath(projectIDHash, path)); err == nil {
 		return projectIDHash, path, true
 	}
+	if notAtItsPath(path) {
+		return "", "", false
+	}
 	m, found := r.movedEntries(projectIDHash, []string{path})[cursorName(path)]
 	if !found || !m.atItsPath {
 		return "", "", false
@@ -87,7 +98,7 @@ func (r *Registry) Holders(projectIDHash string, paths []string) map[string]stri
 	for _, path := range paths {
 		if _, err := os.Lstat(r.entryPath(projectIDHash, path)); err == nil {
 			holders[path] = projectIDHash
-		} else {
+		} else if !notAtItsPath(path) {
 			rest = append(rest, path)
 		}
 	}
@@ -100,9 +111,20 @@ func (r *Registry) Holders(projectIDHash string, paths []string) map[string]stri
 	return holders
 }
 
+// notAtItsPath reports that no file is read at path. A link whose
+// target is gone holds none.
 func notAtItsPath(path string) bool {
-	_, err := os.Lstat(path)
+	_, err := os.Stat(path)
 	return errors.Is(err, fs.ErrNotExist)
+}
+
+func sameFileOnDisk(path, other string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	otherInfo, err := os.Stat(other)
+	return err == nil && os.SameFile(info, otherInfo)
 }
 
 // errMovedEntryHeld refuses to make an entry while another holds the
@@ -112,14 +134,21 @@ var errMovedEntryHeld = errors.New("follow: the entry to take over is held")
 
 // takeOver makes the entry e, at target, from the cursor of the entry
 // m names, and removes that one, under its lock. decided is false when
-// that entry is no longer one to take over, and nothing is written:
-// the caller makes e from what else it has. When another project's
-// entry is taken over and the file at e's path cannot be observed, it
-// is decided and nothing is written; a later registration tries again.
+// that entry has left with its file, and nothing is written: the caller
+// makes e from what else it has. It is decided and nothing is written,
+// and a later registration tries again, when
+//
+//   - the entry m names was at a file still in place and is no longer one
+//     to take over: another registration took it, or a later build needs it;
+//   - another file than e's is at that entry's path, or the same file and
+//     the entry is another project's;
+//   - the entry is another project's and the file at e's path cannot be
+//     observed.
+//
 // The new entry is placed before the old one leaves, so a process that
-// dies in between leaves both: the old one's reader finds its file gone
-// and removes it, and the cursor it keeps is not taken up while the new
-// entry stands.
+// dies in between leaves both and loses no cursor. The old one's reader
+// removes it when its file is gone; when both paths name the file, doctor
+// and the finish of an upgrade do.
 func (r *Registry) takeOver(m movedEntry, projectIDHash, target string, e entryFile) (decided bool, err error) {
 	beforeTakingUp(target)
 	held, locked := r.lockEntry(m.projectIDHash, m.path, entryLockWait)
@@ -128,8 +157,11 @@ func (r *Registry) takeOver(m movedEntry, projectIDHash, target string, e entryF
 	}
 	defer held.unlock()
 	old, found, err := held.read()
-	if err != nil || !found || !old.readable() || !notAtItsPath(old.Path) {
-		return false, nil
+	if err != nil || !found || !old.readable() {
+		return m.atItsPath, nil
+	}
+	if !notAtItsPath(old.Path) && (m.projectIDHash != projectIDHash || !sameFileOnDisk(old.Path, e.Path)) {
+		return true, nil
 	}
 	taken := old
 	taken.Path, taken.Subpath, taken.Signals = e.Path, e.Subpath, nil
@@ -156,3 +188,8 @@ func (r *Registry) takeOver(m movedEntry, projectIDHash, target string, e entryF
 // variable only so a test can change the registry in between, as
 // another process may.
 var beforeTakingUp = func(string) {}
+
+// beforeReadingListed runs between the listing of a project's entries
+// and the reading of them. It is a variable only so a test can change
+// the registry in between, as another process may.
+var beforeReadingListed = func() {}

@@ -82,16 +82,18 @@ func readEntryFile(file string) (entryFile, error) {
 // already as it is, readable or not: a registration never replaces an
 // entry. A session file has one entry on a device, so no entry is made
 // while moved names one, of any project, whose file is still at its
-// path. A new entry starts from the cursor of the entry moved names for
-// its session and file, or else from the cursor kept for them, and
-// takes its subpath from e.
+// path, or names any while no file is at e's path. An entry of the same
+// project follows its file to e's path when both paths name it, so a
+// session's entries stay together where a hook names it. A new entry starts
+// from the cursor of the entry moved names for its session and file, or
+// else from the cursor kept for them, and takes its subpath from e.
 func (r *Registry) create(projectIDHash string, e entryFile, moved map[string]movedEntry) error {
 	target := r.entryPath(projectIDHash, e.Path)
 	if _, err := os.Lstat(target); err == nil {
 		return nil
 	}
 	if m, ok := moved[cursorName(e.Path)]; ok {
-		if m.atItsPath {
+		if m.atItsPath && !m.follows || notAtItsPath(e.Path) {
 			return nil
 		}
 		if decided, err := r.takeOver(m, projectIDHash, target, e); decided || err != nil {

@@ -1,6 +1,10 @@
 package follow
 
-import "errors"
+import (
+	"cmp"
+	"errors"
+	"slices"
+)
 
 // GiveWay removes each entry of projectIDHash whose path has an entry
 // in one of nearer as well, and reports how many it removed. nearer are
@@ -33,7 +37,7 @@ func (r *Registry) GiveWay(projectIDHash string, nearer []string) (removed int, 
 		}
 		for _, to := range nearer {
 			beforeHandingOver(e.Path)
-			done, err := r.handOver(projectIDHash, to, e.Path)
+			done, err := r.handOver(projectIDHash, e.Path, to, e.Path)
 			errs = append(errs, err)
 			if done {
 				removed++
@@ -51,16 +55,16 @@ func (r *Registry) GiveWay(projectIDHash string, nearer []string) (removed int, 
 // between two entries.
 var beforeHandingOver = func(string) {}
 
-// handOver gives the entry of path in to the cursor of projectIDHash's
+// handOver gives the entry of toPath in to the cursor of projectIDHash's
 // entry of path, when that one has read further, together with what
 // reading that entry noticed, and removes projectIDHash's entry while it
 // still holds both locks. Nothing else is written between the two: two
 // entries that go on from one cursor are left only by a process killed
 // between that write and that removal, or by a removal that fails.
-// done is false, and nothing is written, when to has no entry of path,
-// or either entry is held by another or is one this build cannot read.
-func (r *Registry) handOver(projectIDHash, to, path string) (done bool, err error) {
-	if r.registered(to, path) != nil {
+// done is false, and nothing is written, when to has no entry of toPath,
+// the two paths no longer name one file, or either entry is held by another or is one this build cannot read.
+func (r *Registry) handOver(projectIDHash, path, to, toPath string) (done bool, err error) {
+	if r.registered(to, toPath) != nil {
 		return false, nil
 	}
 	from, locked := r.lockEntry(projectIDHash, path, 0)
@@ -68,14 +72,14 @@ func (r *Registry) handOver(projectIDHash, to, path string) (done bool, err erro
 		return false, nil
 	}
 	defer from.unlock()
-	stays, locked := r.lockEntry(to, path, 0)
+	stays, locked := r.lockEntry(to, toPath, 0)
 	if !locked {
 		return false, nil
 	}
 	defer stays.unlock()
 	e, found, err := from.read()
 	kept, keptFound, keptErr := stays.read()
-	if err != nil || keptErr != nil || !found || !keptFound || !e.readable() || !kept.readable() {
+	if err != nil || keptErr != nil || !found || !keptFound || !e.readable() || !kept.readable() || path != toPath && !sameFileOnDisk(path, toPath) {
 		return false, nil
 	}
 	further, other := kept, e
@@ -115,4 +119,49 @@ func goingOn(further, other entryFile) (File, *segmentBound) {
 	cursor := further.File
 	cursor.NextSegment = max(further.nextUnused(), other.nextUnused())
 	return cursor, nil
+}
+
+// LeaveOneOfEach removes, of the entries of projectIDHash whose paths
+// name one file on disk and one session file, all but one, and reports
+// how many it removed. The one that stays goes on from the further
+// cursor, as in GiveWay. Which one stays is decided for the session and
+// not for the file, so the entries of its main file and of its agent
+// files end up under one path: the path more of them are at, or else the
+// one more indexes were given out from. Two copies
+// of a session file are left as they are: each may hold lines the other
+// lacks. A pair of which a reader holds either is left to the next call.
+func (r *Registry) LeaveOneOfEach(projectIDHash string) (removed int, err error) {
+	l, err := r.list(projectIDHash)
+	if err != nil {
+		return 0, err
+	}
+	entries := slices.DeleteFunc(l.entries, func(e entryFile) bool { return !e.readable() })
+	at, given := map[string]int{}, map[string]int{}
+	for _, e := range entries {
+		at[SessionOf(e.Path)]++
+		given[SessionOf(e.Path)] += e.nextUnused()
+	}
+	slices.SortStableFunc(entries, func(a, b entryFile) int {
+		one, other := SessionOf(a.Path), SessionOf(b.Path)
+		return cmp.Or(cmp.Compare(at[other], at[one]), cmp.Compare(given[other], given[one]), cmp.Compare(one, other))
+	})
+	stay := map[string][]string{}
+	left := map[string]string{}
+	var errs []error
+	for _, e := range entries {
+		name := cursorName(e.Path)
+		i := slices.IndexFunc(stay[name], func(path string) bool { return sameFileOnDisk(path, e.Path) })
+		if i < 0 {
+			stay[name] = append(stay[name], e.Path)
+			continue
+		}
+		done, err := r.handOver(projectIDHash, e.Path, projectIDHash, stay[name][i])
+		errs = append(errs, err)
+		if done {
+			removed++
+			left[SessionOf(e.Path)] = e.Path
+		}
+	}
+	errs = append(errs, r.dropMarksOfLeft(projectIDHash, left))
+	return removed, errors.Join(errs...)
 }
