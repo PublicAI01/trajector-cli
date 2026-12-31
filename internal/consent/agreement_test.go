@@ -101,6 +101,35 @@ func TestUpdatesSince_IsNoLaterThanTheAgreementThatCarriesTheSection(t *testing.
 	}
 }
 
+func TestAnAcceptanceIsOutdatedOnlyBelowTheMinimumVersion(t *testing.T) {
+	day := func(version string, offset int) string {
+		at, err := time.Parse(time.DateOnly, version)
+		if err != nil {
+			t.Fatalf("%q is not an ISO date: %v", version, err)
+		}
+		return at.AddDate(0, 0, offset).Format(time.DateOnly)
+	}
+	if consent.MinimumAgreementVersion > consent.AgreementVersion {
+		t.Fatalf("the minimum %q is later than the agreement %q: no acceptance would cover recording",
+			consent.MinimumAgreementVersion, consent.AgreementVersion)
+	}
+	for name, tc := range map[string]struct {
+		accepted string
+		outdated bool
+	}{
+		"nothing accepted":          {"", false},
+		"not a release day":         {"2020-01-obsolete", true},
+		"the day below the minimum": {day(consent.MinimumAgreementVersion, -1), true},
+		"the minimum":               {consent.MinimumAgreementVersion, false},
+		"the current agreement":     {consent.AgreementVersion, false},
+		"a later agreement":         {day(consent.AgreementVersion, 1), false},
+	} {
+		if got := consent.Outdated(tc.accepted); got != tc.outdated {
+			t.Errorf("%s: outdated = %t, want %t", name, got, tc.outdated)
+		}
+	}
+}
+
 // lastAgreementWithoutUpdates is the last agreement version published
 // without the section on updates. An UpdatesSince of that day or earlier
 // lets every acceptance of those terms cover a check the user was never

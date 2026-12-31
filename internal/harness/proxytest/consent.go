@@ -37,8 +37,11 @@ const (
 type SettingDecision = consent.SettingDecision
 
 // AgreementVersion and AgreementText are the terms this build asks
-// for, read from the one module that states them.
+// for, and MinimumAgreementVersion the oldest accepted ones it still
+// records under, read from the one module that states them.
 const (
+	MinimumAgreementVersion = consent.MinimumAgreementVersion
+
 	AgreementVersion = consent.AgreementVersion
 	AgreementText    = consent.AgreementText
 )
@@ -60,8 +63,8 @@ func ProjectIDHash(canonicalRoot string) string { return consent.ProjectIDHash(c
 func (s *Sandbox) consents() *consent.Store { return consent.Open(s.layout.ConsentFile()) }
 
 // AcceptAgreement records acceptance of an agreement version, as
-// answering the enable prompt would. A version other than
-// AgreementVersion leaves the device holding stale terms.
+// answering the enable prompt would. A version before
+// MinimumAgreementVersion leaves the device holding outdated terms.
 func (s *Sandbox) AcceptAgreement(version, at string) {
 	s.t.Helper()
 	if err := s.consents().AcceptAgreement(version, at); err != nil {

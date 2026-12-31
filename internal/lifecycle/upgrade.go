@@ -389,7 +389,7 @@ func (m *Machine) FinishUpgrade(ctx context.Context) error {
 	if completed > 0 {
 		lines = append(lines, completedNotice(completed))
 	}
-	if accepted, _, err := m.consent.AcceptedVersion(); err == nil && accepted != "" && accepted != consent.AgreementVersion {
+	if accepted, _, err := m.consent.AcceptedVersion(); err == nil && consent.Outdated(accepted) {
 		lines = append(lines, "trajector: "+routing.PauseConsentReconfirm.Explain())
 	}
 	if paused, err := m.routes.PausedReason(); err == nil {

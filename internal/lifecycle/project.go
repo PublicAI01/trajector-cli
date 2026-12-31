@@ -271,12 +271,12 @@ func (m *Machine) EnsureProxy(ctx context.Context, projectDir string, streams IO
 }
 
 // pauseIfAgreementStale suspends recording device-wide when the accepted
-// agreement is no longer current. Consent must always match the terms in
-// force; forwarding is untouched.
+// agreement no longer covers what this build records. Forwarding is
+// untouched.
 func (m *Machine) pauseIfAgreementStale(streams IO) {
 	accepted, _, err := m.consent.AcceptedVersion()
 	if err != nil {
-		// "Cannot tell whether consent matches the terms in force" is not
+		// "Cannot tell whether consent covers what is recorded" is not
 		// "it does". A consent store that will not parse — truncated by a
 		// crash, hand-edited — took the same silent return as a current
 		// agreement until 2026-09-13, and every enabled project kept
@@ -292,7 +292,7 @@ func (m *Machine) pauseIfAgreementStale(streams IO) {
 		}
 		return
 	}
-	if accepted == "" || accepted == consent.AgreementVersion {
+	if !consent.Outdated(accepted) {
 		return
 	}
 	// The remedy sentence is the pause reason's own: routing owns the

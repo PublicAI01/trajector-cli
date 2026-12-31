@@ -89,15 +89,23 @@ func (s *Store) AcceptedVersion() (version, acceptedAt string, err error) {
 // take it back.
 func (s *Store) CoversUpdates() (bool, error) {
 	accepted, _, err := s.AcceptedVersion()
-	if err != nil {
-		return false, err
-	}
-	sinceDay, err := time.Parse(time.DateOnly, UpdatesSince)
-	if err != nil {
-		return false, fmt.Errorf("consent: updates section version %q is not a release day: %w", UpdatesSince, err)
-	}
-	acceptedDay, notADay := time.Parse(time.DateOnly, accepted)
-	return notADay == nil && !acceptedDay.Before(sinceDay), nil
+	return err == nil && reaches(accepted, UpdatesSince), err
+}
+
+// Outdated reports whether an accepted agreement version no longer
+// covers what this build records: whether it is earlier than
+// MinimumAgreementVersion, or names no release day. An empty version is
+// a device that accepted nothing, which is not an outdated acceptance.
+func Outdated(accepted string) bool {
+	return accepted != "" && !reaches(accepted, MinimumAgreementVersion)
+}
+
+// reaches reports whether version is the release day since or a later
+// one. A version that names no day is before every release.
+func reaches(version, since string) bool {
+	day, err := time.Parse(time.DateOnly, version)
+	sinceDay, sinceErr := time.Parse(time.DateOnly, since)
+	return err == nil && sinceErr == nil && !day.Before(sinceDay)
 }
 
 // AcceptAgreement records explicit acceptance of an agreement version.

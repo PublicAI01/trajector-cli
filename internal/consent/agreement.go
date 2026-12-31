@@ -1,9 +1,17 @@
 package consent
 
-// AgreementVersion identifies the agreement text below. Bumping it
-// makes every earlier acceptance stale: capture pauses until the user
-// reconfirms, so recorded consent always matches the current terms.
+// AgreementVersion identifies the agreement text below. enable shows
+// the text to a user who accepted any other version. Bumping it alone
+// stops nothing: MinimumAgreementVersion says which acceptances
+// recording goes on under.
 const AgreementVersion = "2026-11-18"
+
+// MinimumAgreementVersion is the oldest agreement version whose
+// acceptance still covers what this build records without asking again.
+// A change to what is recorded in a project already enabled, or to what
+// it is used for, moves it to AgreementVersion. A change to what masking
+// can miss does not: a finished upgrade tells the user of it.
+const MinimumAgreementVersion = "2026-11-18"
 
 // UpdatesSince is the AgreementVersion that first carried the section
 // on updates: the one that tells the user this device asks for newer

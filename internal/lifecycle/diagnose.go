@@ -305,8 +305,8 @@ func (m *Machine) readConsent(st *report.ProjectStatus) {
 	}
 }
 
-// reconfirmPending reports a device whose accepted agreement is not
-// the one this build asks for while the routing table holds no pause:
+// reconfirmPending reports a device whose accepted agreement is
+// outdated while the routing table holds no pause:
 // the build was replaced, by `trajector upgrade` or by hand, and no
 // session hook has run since to set the reconfirm pause. A diagnosis
 // presents it as that pause, because it is the state the next session
@@ -318,7 +318,7 @@ func (m *Machine) readConsent(st *report.ProjectStatus) {
 // that already stands adds this one: the device is told one pause.
 func reconfirmPending(st report.ProjectStatus) bool {
 	return st.TableUnreadable == nil && st.PauseReason == "" &&
-		st.AgreementVersion != "" && st.AgreementVersion != consent.AgreementVersion
+		consent.Outdated(st.AgreementVersion)
 }
 
 // injectionAgrees holds the injection read from the settings file

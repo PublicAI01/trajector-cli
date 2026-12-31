@@ -558,8 +558,9 @@ func (m *Machine) unreadSessions(st report.ProjectStatus) ([]string, error) {
 }
 
 // confirmAgreement shows the agreement and records the explicit
-// answer. An acceptance recorded for an older agreement version is
-// stale: the terms changed, so the user must confirm again.
+// answer. It is shown to a user who accepted any other version, also
+// one that recording goes on under: a project enabled now is enabled
+// under the current text.
 func (m *Machine) confirmAgreement(streams IO) error {
 	// Bytes that are not a consent record establish no acceptance, so
 	// the agreement is shown in full and accepted again: this command
